@@ -15,9 +15,27 @@ public struct ScannedDocument: Sendable {
 public protocol ScannerClient: Sendable {
     func status() async throws -> ScannerStatus
     func capabilities() async throws -> ScannerCapabilities
-    /// Runs one scan job and hands each received document to `onDocument`, in order.
-    /// Cancelling the calling task cancels the job on the device.
-    func scan(_ settings: ScanSettings, onDocument: (ScannedDocument) async throws -> Void) async throws
+    /// Runs one scan job and yields each received document in order. The stream ends when the
+    /// job is done; ending iteration early (or cancelling the consuming task) cancels the job.
+    func documents(_ settings: ScanSettings) -> AsyncThrowingStream<ScannedDocument, Error>
+}
+
+/// Waits until paper has been in the ADF for `stableFor` without interruption, so the feeder
+/// does not grab a stack that is still being pushed in (that caused a jam in testing).
+public func waitForLoadedFeeder(_ client: any ScannerClient, stableFor: Duration = .seconds(3),
+                                poll: Duration = .milliseconds(500)) async throws {
+    let clock = ContinuousClock()
+    var loadedSince: ContinuousClock.Instant?
+    while true {
+        if try await client.status().adfLoaded {
+            let since = loadedSince ?? clock.now
+            loadedSince = since
+            if clock.now - since >= stableFor { return }
+        } else {
+            loadedSince = nil
+        }
+        try await Task.sleep(for: poll)
+    }
 }
 
 public struct ESCLClient: ScannerClient {
@@ -45,7 +63,21 @@ public struct ESCLClient: ScannerClient {
         try ScannerCapabilities(xml: try await get("ScannerCapabilities"))
     }
 
-    public func scan(_ settings: ScanSettings, onDocument: (ScannedDocument) async throws -> Void) async throws {
+    public func documents(_ settings: ScanSettings) -> AsyncThrowingStream<ScannedDocument, Error> {
+        AsyncThrowingStream { continuation in
+            let task = Task {
+                do {
+                    try await scan(settings) { continuation.yield($0) }
+                    continuation.finish()
+                } catch {
+                    continuation.finish(throwing: error)
+                }
+            }
+            continuation.onTermination = { _ in task.cancel() }
+        }
+    }
+
+    private func scan(_ settings: ScanSettings, onDocument: (ScannedDocument) -> Void) async throws {
         let settings = settings.fitted(to: try await capabilities())
         let jobURL = try await createJob(settings)
 
@@ -64,12 +96,13 @@ public struct ESCLClient: ScannerClient {
                     return
                 }
                 guard response.statusCode == 200 else { throw ESCLError.http(response.statusCode) }
-                try await onDocument(ScannedDocument(data: data, contentType: response.mimeType ?? settings.format.rawValue))
+                onDocument(ScannedDocument(data: data, contentType: response.mimeType ?? settings.format.rawValue))
             }
         } catch {
             var delete = URLRequest(url: jobURL)
             delete.httpMethod = "DELETE"
-            _ = try? await send(delete)
+            // Own task: if we got here through cancellation, a request in this task would fail at once.
+            await Task { _ = try? await send(delete) }.value
             throw error
         }
     }

@@ -102,3 +102,39 @@ public enum BlankPageDetector {
         inkRatio(of: single) < threshold
     }
 }
+
+/// Result of the per-page analysis, as plain data so it can cross from background work to the UI.
+public struct ProcessedPage: Sendable {
+    /// Single-page PDF as scanned.
+    public var original: Data
+    /// Single-page PDF straightened by `skew`, nil if the page needed no straightening.
+    public var straightened: Data?
+    public var skew: Double
+    public var inkRatio: Double
+}
+
+public enum PageProcessor {
+    /// Decodes a scanned document and analyses every page (ink for blank detection, skew).
+    /// Runs off the caller's actor: about 0.1 s per page.
+    @concurrent
+    public static func process(_ document: ScannedDocument, resolution: Int, deskew: Bool) async -> [ProcessedPage] {
+        PageDecoder.pages(from: document, resolution: resolution).compactMap { analyse($0, deskew: deskew) }
+    }
+
+    /// Straightens existing pages (editor action for PDFs from the library).
+    @concurrent
+    public static func straighten(_ pages: [Data]) async -> [ProcessedPage] {
+        pages.compactMap { PDFDocument(data: $0).map(SinglePagePDF.init(document:)) }.compactMap { analyse($0, deskew: true) }
+    }
+
+    private static func analyse(_ page: SinglePagePDF, deskew: Bool) -> ProcessedPage? {
+        guard let original = page.document.dataRepresentation() else { return nil }
+        let result = deskew ? Deskew.straighten(page) : (page: page, angle: 0)
+        return ProcessedPage(
+            original: original,
+            straightened: result.angle == 0 ? nil : result.page.document.dataRepresentation(),
+            skew: result.angle,
+            inkRatio: BlankPageDetector.inkRatio(of: page)
+        )
+    }
+}

@@ -33,22 +33,9 @@ func fail(_ message: String) -> Never {
     exit(1)
 }
 
-/// Polls the scanner until paper has been in the ADF for 3 s in a row, so the feeder
-/// does not grab a stack that is still being pushed in (that caused a jam).
 func waitForPaper(_ client: ESCLClient, _ prompt: String) async throws {
-    var loadedSince: Date?
-    var prompted = false
-    while true {
-        if try await client.status().adfLoaded {
-            loadedSince = loadedSince ?? Date()
-            if Date().timeIntervalSince(loadedSince!) >= 3 { break }
-        } else {
-            loadedSince = nil
-            if !prompted { print(prompt); prompted = true }
-        }
-        try await Task.sleep(for: .milliseconds(500))
-    }
-    if prompted { print("Paper detected.") }
+    if try await !client.status().adfLoaded { print(prompt) }
+    try await waitForLoadedFeeder(client)
 }
 
 func loadPages(in folder: URL, prefix: String, resolution: Int) throws -> [SinglePagePDF] {
@@ -64,7 +51,7 @@ func runPass(_ client: ESCLClient, _ settings: ScanSettings, label: String, rawF
     var pages: [SinglePagePDF] = []
     var count = 0
     let started = Date()
-    try await client.scan(settings) { document in
+    for try await document in client.documents(settings) {
         count += 1
         let ext = document.contentType.contains("pdf") ? "pdf" : "jpg"
         try document.data.write(to: rawFolder.appending(path: "\(label)-\(count).\(ext)"))

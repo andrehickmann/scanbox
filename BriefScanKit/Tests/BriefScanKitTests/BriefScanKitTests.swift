@@ -9,11 +9,11 @@ private func fixture(_ name: String) throws -> Data {
 }
 
 /// Builds a one-page A4 PDF and lets `draw` paint on it (origin bottom left, points).
-private func syntheticPage(_ draw: (CGContext) -> Void = { _ in }) throws -> SinglePagePDF {
+func syntheticPage(_ draw: (CGContext) -> Void = { _ in }) throws -> SinglePagePDF {
     SinglePagePDF(document: try #require(PDFDocument(data: syntheticPDF(pages: 1, draw))))
 }
 
-private func syntheticPDF(pages: Int, _ draw: (CGContext) -> Void = { _ in }) -> Data {
+func syntheticPDF(pages: Int, _ draw: (CGContext) -> Void = { _ in }) -> Data {
     let data = NSMutableData()
     var box = CGRect(x: 0, y: 0, width: 595, height: 842)
     let context = CGContext(consumer: CGDataConsumer(data: data)!, mediaBox: &box, nil)!
@@ -167,7 +167,7 @@ private func syntheticPDF(pages: Int, _ draw: (CGContext) -> Void = { _ in }) ->
 }
 
 /// Text-like page: 30 dark lines, rotated by `degrees` (counter-clockwise) around the centre.
-private func skewedTextPage(_ degrees: Double) throws -> SinglePagePDF {
+func skewedTextPage(_ degrees: Double) throws -> SinglePagePDF {
     try syntheticPage { ctx in
         ctx.translateBy(x: 297.5, y: 421)
         ctx.rotate(by: degrees * .pi / 180)
