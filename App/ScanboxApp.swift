@@ -1,12 +1,12 @@
-import BriefScanKit
+import ScanboxKit
 import SwiftUI
 
 @main
-struct BriefScanApp: App {
+struct ScanboxApp: App {
     @State private var model = AppModel()
 
     var body: some Scene {
-        Window("BriefScan", id: "main") {
+        Window("Scanbox", id: "main") {
             MainView()
                 .environment(model)
                 .frame(minWidth: 900, minHeight: 560)
@@ -146,7 +146,7 @@ struct FolderOnboardingView: View {
         ContentUnavailableView {
             Label("Ablageordner wählen", systemImage: "folder.badge.plus")
         } description: {
-            Text("BriefScan legt alle PDFs in einem Ordner deiner Wahl ab, zum Beispiel Dokumente/Scans. Den Ordner kannst du später in den Einstellungen ändern.")
+            Text("Scanbox legt alle PDFs in einem Ordner deiner Wahl ab, zum Beispiel Dokumente/Scans. Den Ordner kannst du später in den Einstellungen ändern.")
         } actions: {
             Button("Ordner wählen …") { model.chooseFolder() }
                 .buttonStyle(.borderedProminent)

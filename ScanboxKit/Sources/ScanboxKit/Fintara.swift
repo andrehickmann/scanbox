@@ -82,7 +82,7 @@ public struct FintaraClient: Sendable {
         }
     }
 
-    private let boundary = "BriefScan-\(UUID().uuidString)"
+    private let boundary = "Scanbox-\(UUID().uuidString)"
 
     private func request(body: Data) -> URLRequest {
         var request = URLRequest(url: endpoint, timeoutInterval: 60)
@@ -116,6 +116,7 @@ public struct FintaraClient: Sendable {
 /// so the mark survives renaming and moving. Saving a changed version must `clear` it:
 /// `replaceItemAt` would carry it over to content Fintara has never seen.
 public enum FintaraMark {
+    // Name from before the rename to Scanbox, kept so existing marks stay valid.
     private static let name = "local.briefscan.fintara-sent"
 
     public static func set(_ url: URL, date: Date = Date()) {

@@ -1,13 +1,13 @@
-import BriefScanKit
+import ScanboxKit
 import Foundation
 
 let usage = """
-usage: briefscan-cli [--host HOST] status
-       briefscan-cli [--host HOST] caps
-       briefscan-cli [--host HOST] scan [--platen] [--duplex] [--color | --bw] [--dpi N] [--pdf]
+usage: scanbox-cli [--host HOST] status
+       scanbox-cli [--host HOST] caps
+       scanbox-cli [--host HOST] scan [--platen] [--duplex] [--color | --bw] [--dpi N] [--pdf]
                      [--back-rotation 0|180] [--threshold 0.003] [--force] [--backs-only] [--no-deskew] -o OUT.pdf
 
-HOST defaults to $BRIEFSCAN_HOST. Every received document is also kept in OUT.raw/.
+HOST defaults to $SCANBOX_HOST. Every received document is also kept in OUT.raw/.
 --force merges a duplex scan even if both passes have different page counts.
 Pages are straightened automatically unless --no-deskew is given.
 --backs-only repeats pass 2 of a duplex scan, reusing the fronts kept in OUT.raw/.
@@ -63,7 +63,7 @@ func runPass(_ client: ESCLClient, _ settings: ScanSettings, label: String, rawF
     return pages
 }
 
-guard let host = option("--host") ?? ProcessInfo.processInfo.environment["BRIEFSCAN_HOST"] else { fail(usage) }
+guard let host = option("--host") ?? ProcessInfo.processInfo.environment["SCANBOX_HOST"] else { fail(usage) }
 guard let command = args.first else { fail(usage) }
 args.removeFirst()
 

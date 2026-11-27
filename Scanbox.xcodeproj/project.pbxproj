@@ -7,11 +7,11 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
-		B5000000000000000000A001 /* BriefScanKit in Frameworks */ = {isa = PBXBuildFile; productRef = B5000000000000000000C002 /* BriefScanKit */; };
+		B5000000000000000000A001 /* ScanboxKit in Frameworks */ = {isa = PBXBuildFile; productRef = B5000000000000000000C002 /* ScanboxKit */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
-		B5000000000000000000F001 /* BriefScan.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = BriefScan.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		B5000000000000000000F001 /* Scanbox.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = Scanbox.app; sourceTree = BUILT_PRODUCTS_DIR; };
 /* End PBXFileReference section */
 
 /* Begin PBXFileSystemSynchronizedRootGroup section */
@@ -23,7 +23,7 @@
 			isa = PBXFrameworksBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
-				B5000000000000000000A001 /* BriefScanKit in Frameworks */,
+				B5000000000000000000A001 /* ScanboxKit in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -41,7 +41,7 @@
 		B50000000000000000006002 /* Products */ = {
 			isa = PBXGroup;
 			children = (
-				B5000000000000000000F001 /* BriefScan.app */,
+				B5000000000000000000F001 /* Scanbox.app */,
 			);
 			name = Products;
 			sourceTree = "<group>";
@@ -49,9 +49,9 @@
 /* End PBXGroup section */
 
 /* Begin PBXNativeTarget section */
-		B50000000000000000007001 /* BriefScan */ = {
+		B50000000000000000007001 /* Scanbox */ = {
 			isa = PBXNativeTarget;
-			buildConfigurationList = B50000000000000000009002 /* Build configuration list for PBXNativeTarget "BriefScan" */;
+			buildConfigurationList = B50000000000000000009002 /* Build configuration list for PBXNativeTarget "Scanbox" */;
 			buildPhases = (
 				B5000000000000000000D001 /* Sources */,
 				B5000000000000000000D002 /* Frameworks */,
@@ -64,12 +64,12 @@
 			fileSystemSynchronizedGroups = (
 				B5000000000000000000E001 /* App */,
 			);
-			name = BriefScan;
+			name = Scanbox;
 			packageProductDependencies = (
-				B5000000000000000000C002 /* BriefScanKit */,
+				B5000000000000000000C002 /* ScanboxKit */,
 			);
-			productName = BriefScan;
-			productReference = B5000000000000000000F001 /* BriefScan.app */;
+			productName = Scanbox;
+			productReference = B5000000000000000000F001 /* Scanbox.app */;
 			productType = "com.apple.product-type.application";
 		};
 /* End PBXNativeTarget section */
@@ -82,7 +82,7 @@
 				LastSwiftUpdateCheck = 2700;
 				LastUpgradeCheck = 2700;
 			};
-			buildConfigurationList = B50000000000000000009001 /* Build configuration list for PBXProject "BriefScan" */;
+			buildConfigurationList = B50000000000000000009001 /* Build configuration list for PBXProject "Scanbox" */;
 			developmentRegion = de;
 			hasScannedForEncodings = 0;
 			knownRegions = (
@@ -92,14 +92,14 @@
 			mainGroup = B50000000000000000006001;
 			minimizedProjectReferenceProxies = 1;
 			packageReferences = (
-				B5000000000000000000C001 /* XCLocalSwiftPackageReference "BriefScanKit" */,
+				B5000000000000000000C001 /* XCLocalSwiftPackageReference "ScanboxKit" */,
 			);
 			preferredProjectObjectVersion = 77;
 			productRefGroup = B50000000000000000006002 /* Products */;
 			projectDirPath = "";
 			projectRoot = "";
 			targets = (
-				B50000000000000000007001 /* BriefScan */,
+				B50000000000000000007001 /* Scanbox */,
 			);
 		};
 /* End PBXProject section */
@@ -155,7 +155,7 @@
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
-				CODE_SIGN_ENTITLEMENTS = Support/BriefScan.entitlements;
+				CODE_SIGN_ENTITLEMENTS = Support/Scanbox.entitlements;
 				CODE_SIGN_IDENTITY = "-";
 				CODE_SIGN_STYLE = Manual;
 				COMBINE_HIDPI_IMAGES = YES;
@@ -164,11 +164,11 @@
 				ENABLE_USER_SELECTED_FILES = readwrite;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = Support/Info.plist;
-				INFOPLIST_KEY_CFBundleDisplayName = BriefScan;
+				INFOPLIST_KEY_CFBundleDisplayName = Scanbox;
 				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.productivity";
 				LD_RUNPATH_SEARCH_PATHS = "@executable_path/../Frameworks";
 				MARKETING_VERSION = 0.1;
-				PRODUCT_BUNDLE_IDENTIFIER = local.briefscan;
+				PRODUCT_BUNDLE_IDENTIFIER = local.briefscan; /* kept after the rename: preserves sandbox container, settings and permissions */
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SWIFT_VERSION = 6.0;
 			};
@@ -178,7 +178,7 @@
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
-				CODE_SIGN_ENTITLEMENTS = Support/BriefScan.entitlements;
+				CODE_SIGN_ENTITLEMENTS = Support/Scanbox.entitlements;
 				CODE_SIGN_IDENTITY = "-";
 				CODE_SIGN_STYLE = Manual;
 				COMBINE_HIDPI_IMAGES = YES;
@@ -187,7 +187,7 @@
 				ENABLE_USER_SELECTED_FILES = readwrite;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = Support/Info.plist;
-				INFOPLIST_KEY_CFBundleDisplayName = BriefScan;
+				INFOPLIST_KEY_CFBundleDisplayName = Scanbox;
 				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.productivity";
 				LD_RUNPATH_SEARCH_PATHS = "@executable_path/../Frameworks";
 				MARKETING_VERSION = 0.1;
@@ -200,7 +200,7 @@
 /* End XCBuildConfiguration section */
 
 /* Begin XCConfigurationList section */
-		B50000000000000000009001 /* Build configuration list for PBXProject "BriefScan" */ = {
+		B50000000000000000009001 /* Build configuration list for PBXProject "Scanbox" */ = {
 			isa = XCConfigurationList;
 			buildConfigurations = (
 				B5000000000000000000B001 /* Debug */,
@@ -209,7 +209,7 @@
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = Release;
 		};
-		B50000000000000000009002 /* Build configuration list for PBXNativeTarget "BriefScan" */ = {
+		B50000000000000000009002 /* Build configuration list for PBXNativeTarget "Scanbox" */ = {
 			isa = XCConfigurationList;
 			buildConfigurations = (
 				B5000000000000000000B003 /* Debug */,
@@ -221,16 +221,16 @@
 /* End XCConfigurationList section */
 
 /* Begin XCLocalSwiftPackageReference section */
-		B5000000000000000000C001 /* XCLocalSwiftPackageReference "BriefScanKit" */ = {
+		B5000000000000000000C001 /* XCLocalSwiftPackageReference "ScanboxKit" */ = {
 			isa = XCLocalSwiftPackageReference;
-			relativePath = BriefScanKit;
+			relativePath = ScanboxKit;
 		};
 /* End XCLocalSwiftPackageReference section */
 
 /* Begin XCSwiftPackageProductDependency section */
-		B5000000000000000000C002 /* BriefScanKit */ = {
+		B5000000000000000000C002 /* ScanboxKit */ = {
 			isa = XCSwiftPackageProductDependency;
-			productName = BriefScanKit;
+			productName = ScanboxKit;
 		};
 /* End XCSwiftPackageProductDependency section */
 	};

@@ -1,13 +1,13 @@
-# BriefScan
+# Scanbox
 
 macOS app for manual duplex scanning of letters with a Brother MFC-L2800DW (simplex ADF) over eSCL/AirScan, with a page editor and a PDF library.
 
-- `BriefScanKit/` – Swift package: eSCL client, duplex interleave, blank page detection, deskew, PDF export, CLI `briefscan-cli`
+- `ScanboxKit/` – Swift package: eSCL client, duplex interleave, blank page detection, deskew, PDF export, CLI `scanbox-cli`
 - `App/` – SwiftUI app (sandboxed)
 
 ```bash
-cd BriefScanKit && swift test
-swift run briefscan-cli --host <scanner> scan --duplex -o letter.pdf
+cd ScanboxKit && swift test
+swift run scanbox-cli --host <scanner> scan --duplex -o letter.pdf
 ```
 
 ## Device notes (MFC-L2800DW)

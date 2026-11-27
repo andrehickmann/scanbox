@@ -7,6 +7,6 @@
 		<string>_uscan._tcp</string>
 	</array>
 	<key>NSLocalNetworkUsageDescription</key>
-	<string>BriefScan verbindet sich mit deinem Scanner im lokalen Netzwerk.</string>
+	<string>Scanbox verbindet sich mit deinem Scanner im lokalen Netzwerk.</string>
 </dict>
 </plist>

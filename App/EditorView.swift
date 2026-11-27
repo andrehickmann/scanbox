@@ -1,4 +1,4 @@
-import BriefScanKit
+import ScanboxKit
 import SwiftUI
 
 struct EditorView: View {

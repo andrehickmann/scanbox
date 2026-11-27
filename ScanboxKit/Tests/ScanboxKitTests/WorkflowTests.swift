@@ -2,7 +2,7 @@ import Foundation
 import PDFKit
 import Synchronization
 import Testing
-@testable import BriefScanKit
+@testable import ScanboxKit
 
 /// Scanner without hardware: each `documents` call plays the next pass.
 final class MockScanner: ScannerClient {

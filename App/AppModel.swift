@@ -1,5 +1,5 @@
 import AppKit
-import BriefScanKit
+import ScanboxKit
 import Foundation
 import Observation
 
@@ -196,7 +196,7 @@ final class AppModel {
         panel.canChooseFiles = false
         panel.canCreateDirectories = true
         panel.prompt = "Als Ablageordner verwenden"
-        panel.message = "Wähle den Ordner, in dem BriefScan die PDFs ablegt, zum Beispiel Dokumente/Scans."
+        panel.message = "Wähle den Ordner, in dem Scanbox die PDFs ablegt, zum Beispiel Dokumente/Scans."
         // The sandbox maps ~ to the container, so point at the real home folder.
         if let home = getpwuid(getuid())?.pointee.pw_dir {
             panel.directoryURL = URL(filePath: String(cString: home)).appending(path: "Documents")
@@ -380,14 +380,23 @@ final class AppModel {
 
 /// The Fintara device token as a generic password in the user's keychain.
 enum Keychain {
-    private static var query: [String: Any] { [
-        kSecClass as String: kSecClassGenericPassword,
-        kSecAttrService as String: "BriefScan Fintara",
-        kSecAttrAccount as String: "device-token",
-    ] }
+    private static func query(service: String = "Scanbox Fintara") -> [String: Any] {
+        [kSecClass as String: kSecClassGenericPassword,
+         kSecAttrService as String: service,
+         kSecAttrAccount as String: "device-token"]
+    }
 
     static func read() -> String? {
-        var lookup = query
+        if let token = read(service: "Scanbox Fintara") { return token }
+        // Moves a token saved before the app was renamed from BriefScan.
+        guard let legacy = read(service: "BriefScan Fintara") else { return nil }
+        write(legacy)
+        SecItemDelete(query(service: "BriefScan Fintara") as CFDictionary)
+        return legacy
+    }
+
+    private static func read(service: String) -> String? {
+        var lookup = query(service: service)
         lookup[kSecReturnData as String] = true
         var result: CFTypeRef?
         guard SecItemCopyMatching(lookup as CFDictionary, &result) == errSecSuccess, let data = result as? Data else { return nil }
@@ -395,9 +404,9 @@ enum Keychain {
     }
 
     static func write(_ token: String) {
-        SecItemDelete(query as CFDictionary)
+        SecItemDelete(query() as CFDictionary)
         guard !token.isEmpty else { return }
-        var item = query
+        var item = query()
         item[kSecValueData as String] = Data(token.utf8)
         SecItemAdd(item as CFDictionary, nil)
     }

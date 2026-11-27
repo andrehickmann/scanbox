@@ -1,4 +1,4 @@
-import BriefScanKit
+import ScanboxKit
 import QuickLookThumbnailing
 import SwiftUI
 

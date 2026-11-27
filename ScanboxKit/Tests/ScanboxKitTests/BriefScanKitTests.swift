@@ -1,7 +1,7 @@
 import Foundation
 import PDFKit
 import Testing
-@testable import BriefScanKit
+@testable import ScanboxKit
 
 private func fixture(_ name: String) throws -> Data {
     let url = try #require(Bundle.module.url(forResource: name, withExtension: "xml", subdirectory: "Fixtures"))

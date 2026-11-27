@@ -1,4 +1,4 @@
-import BriefScanKit
+import ScanboxKit
 import SwiftUI
 
 struct SettingsView: View {
@@ -53,7 +53,7 @@ private struct ScannerSettings: View {
             } header: {
                 Text("Im Netzwerk gefunden")
             } footer: {
-                Text("Ohne manuelle Adresse verwendet BriefScan den ersten gefundenen Scanner.")
+                Text("Ohne manuelle Adresse verwendet Scanbox den ersten gefundenen Scanner.")
             }
             Section {
                 TextField("Adresse", text: $preferences.manualHost, prompt: Text("z. B. 192.168.178.194"))
@@ -166,7 +166,7 @@ private struct FintaraSettings: View {
                     if let testResult { Text(testResult).foregroundStyle(.secondary) }
                 }
             } footer: {
-                Text("Den Geräte-Schlüssel legst du in Fintara unter Profil → Geräte an, zum Beispiel „BriefScan“. Er darf nur Dokumente einliefern und liegt hier im Schlüsselbund. Der Test schickt einen leeren Upload, Fintara legt dabei nichts an.")
+                Text("Den Geräte-Schlüssel legst du in Fintara unter Profil → Geräte an, zum Beispiel „Scanbox“. Er darf nur Dokumente einliefern und liegt hier im Schlüsselbund. Der Test schickt einen leeren Upload, Fintara legt dabei nichts an.")
             }
             Toggle("Nach dem Sichern automatisch an Fintara senden", isOn: $preferences.fintaraAutoSend)
                 .disabled(preferences.fintara == nil)
