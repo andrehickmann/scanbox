@@ -8,6 +8,7 @@ struct SettingsView: View {
             ScannerSettings().tabItem { Label("Scanner", systemImage: "printer") }
             ScanSettingsTab().tabItem { Label("Scannen", systemImage: "doc.viewfinder") }
             SaveSettings().tabItem { Label("Sichern", systemImage: "square.and.arrow.down") }
+            FintaraSettings().tabItem { Label("Fintara", systemImage: "paperplane") }
         }
         .frame(width: 560)
     }
@@ -144,5 +145,47 @@ private struct SaveSettings: View {
             }
         }
         .formStyle(.grouped)
+    }
+}
+
+private struct FintaraSettings: View {
+    @Environment(AppModel.self) private var model
+    @State private var testResult: String?
+    @State private var testing = false
+
+    var body: some View {
+        @Bindable var preferences = model.preferences
+        Form {
+            Section {
+                TextField("Adresse", text: $preferences.fintaraServer, prompt: Text("https://fintara.example.org"))
+                SecureField("Geräte-Schlüssel", text: $preferences.fintaraToken)
+                HStack {
+                    Button("Verbindung testen") { Task { await test() } }
+                        .disabled(testing || preferences.fintara == nil)
+                    if testing { ProgressView().controlSize(.small) }
+                    if let testResult { Text(testResult).foregroundStyle(.secondary) }
+                }
+            } footer: {
+                Text("Den Geräte-Schlüssel legst du in Fintara unter Profil → Geräte an, zum Beispiel „BriefScan“. Er darf nur Dokumente einliefern und liegt hier im Schlüsselbund. Der Test schickt einen leeren Upload, Fintara legt dabei nichts an.")
+            }
+            Toggle("Nach dem Sichern automatisch an Fintara senden", isOn: $preferences.fintaraAutoSend)
+                .disabled(preferences.fintara == nil)
+        }
+        .formStyle(.grouped)
+    }
+
+    private func test() async {
+        guard let client = model.preferences.fintara else { return }
+        testing = true
+        defer { testing = false }
+        do {
+            switch try await client.checkConnection() {
+            case .valid: testResult = "✓ Schlüssel gültig"
+            case .invalidToken: testResult = "✗ Fintara lehnt den Schlüssel ab"
+            case .unexpected(let code): testResult = "✗ Unerwartete Antwort \(code) – stimmt die Adresse?"
+            }
+        } catch {
+            testResult = "✗ \(error.localizedDescription)"
+        }
     }
 }

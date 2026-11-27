@@ -8,8 +8,8 @@ struct EditorView: View {
 
     @State private var selection: Set<Page.ID> = []
     @State private var anchor: Page.ID?
-    @State private var thumbnailWidth: CGFloat = 130
-    @State private var zoomed: Page?
+    @AppStorage("thumbnailWidth") private var thumbnailWidth: Double = 130
+    @State private var zoomed: ViewerStart?
     @State private var confirmClose = false
     @State private var straightening = false
 
@@ -28,19 +28,8 @@ struct EditorView: View {
         .onAppear { document.undoManager = undoManager }
         .onChange(of: undoManager) { _, manager in document.undoManager = manager }
         .onChange(of: document.pages.map(\.id)) { _, ids in selection.formIntersection(ids) }
-        .sheet(item: $zoomed) { page in
-            VStack(spacing: 0) {
-                PageZoomView(page: page)
-                Divider()
-                HStack {
-                    Text("Seite \((document.pages.firstIndex { $0.id == page.id } ?? 0) + 1) · Zoomen mit Trackpad oder ⌘+ / ⌘−")
-                        .foregroundStyle(.secondary)
-                    Spacer()
-                    Button("Schließen") { zoomed = nil }.keyboardShortcut(.cancelAction)
-                }
-                .padding(10)
-            }
-            .frame(minWidth: 640, idealWidth: 760, minHeight: 760, idealHeight: 900)
+        .sheet(item: $zoomed) { start in
+            PageViewer(pages: document.pages, startingAt: start.id)
         }
         .confirmationDialog("Änderungen verwerfen?", isPresented: $confirmClose) {
             Button("Verwerfen", role: .destructive) { model.closeDocument() }
@@ -104,7 +93,7 @@ struct EditorView: View {
 
             Spacer()
             Image(systemName: "photo").imageScale(.small).foregroundStyle(.secondary)
-            Slider(value: $thumbnailWidth, in: 80...260).frame(width: 110)
+            Slider(value: $thumbnailWidth, in: 80...520).frame(width: 110)
             Image(systemName: "photo").imageScale(.large).foregroundStyle(.secondary)
         }
         .labelStyle(.titleAndIcon)
@@ -131,8 +120,10 @@ struct EditorView: View {
                             .monospacedDigit()
                     }
                     .contentShape(Rectangle())
-                    .onTapGesture(count: 2) { zoomed = page }
-                    .onTapGesture { click(page.id) }
+                    // Simultaneous, so a single click selects at once instead of waiting
+                    // to see whether a double click follows.
+                    .onTapGesture(count: 2) { zoomed = ViewerStart(id: page.id) }
+                    .simultaneousGesture(TapGesture().onEnded { click(page.id) })
                     .draggable(page.id.uuidString) {
                         PageThumbnail(page: page, width: 80)
                     }
@@ -140,7 +131,7 @@ struct EditorView: View {
                         drop(items, before: page.id)
                     }
                     .contextMenu {
-                        Button("Großansicht") { zoomed = page }
+                        Button("Großansicht") { zoomed = ViewerStart(id: page.id) }
                         Button(page.isHidden ? "Einblenden" : "Ausblenden") { document.setHidden([page.id], !page.isHidden) }
                         Button("Löschen", role: .destructive) { document.delete([page.id]) }
                     }
@@ -149,8 +140,10 @@ struct EditorView: View {
             .padding(20)
         }
         .dropDestination(for: String.self) { items, _ in drop(items, before: nil) }
-        .background(Color(nsColor: .controlBackgroundColor))
-        .onTapGesture { selection = [] }
+        .background {
+            Color(nsColor: .controlBackgroundColor)
+                .onTapGesture { selection = [] }
+        }
     }
 
     private var footer: some View {
@@ -161,11 +154,28 @@ struct EditorView: View {
                 .monospacedDigit()
             if document.hasChanges { Text("· ungesichert").foregroundStyle(.orange) }
             Spacer()
+            if document.sourceURL == nil {
+                targetPicker
+            } else if let folder = document.sourceURL?.deletingLastPathComponent() {
+                Label(folder.lastPathComponent, systemImage: "folder")
+                    .foregroundStyle(.secondary)
+                    .help("Zum Verschieben das Dokument links auf einen Ordner ziehen")
+            }
             Button("Schließen") {
                 if document.hasChanges { confirmClose = true } else { model.closeDocument() }
             }
             if document.sourceURL != nil {
                 Button("Als neue Datei sichern") { model.save(asNewFile: true) }
+            }
+            if model.preferences.fintara != nil {
+                Button {
+                    Task { await model.sendDocumentToFintara() }
+                } label: {
+                    Label("An Fintara senden", systemImage: "paperplane")
+                }
+                .disabled(model.isSending)
+                .help(document.sourceURL.flatMap(FintaraMark.date).map { "Zuletzt übergeben am \($0.formatted(date: .numeric, time: .shortened))" }
+                      ?? "Sichert das Dokument, falls nötig, und legt es in den Posteingang von Fintara")
             }
             Button("Sichern") { model.save() }
                 .buttonStyle(.borderedProminent)
@@ -174,6 +184,18 @@ struct EditorView: View {
         .padding(.horizontal, 16)
         .padding(.vertical, 10)
         .background(.bar)
+    }
+
+    /// Folder a new document is saved into; defaults to the folder selected in the library.
+    private var targetPicker: some View {
+        @Bindable var model = model
+        return Picker("Ablegen in", selection: $model.documentFolder) {
+            ForEach(model.library.allFolders, id: \.url) { folder in
+                Text(String(repeating: "   ", count: folder.depth) + folder.url.lastPathComponent)
+                    .tag(Optional(folder.url))
+            }
+        }
+        .fixedSize()
     }
 
     private func click(_ id: Page.ID) {

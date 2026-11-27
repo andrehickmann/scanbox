@@ -18,6 +18,10 @@ final class Preferences {
     var deskew: Bool { didSet { defaults.set(deskew, forKey: "deskew") } }
     var fileNamePattern: String { didSet { defaults.set(fileNamePattern, forKey: "fileNamePattern") } }
     var revealAfterSave: Bool { didSet { defaults.set(revealAfterSave, forKey: "revealAfterSave") } }
+    var fintaraServer: String { didSet { defaults.set(fintaraServer, forKey: "fintaraServer") } }
+    var fintaraAutoSend: Bool { didSet { defaults.set(fintaraAutoSend, forKey: "fintaraAutoSend") } }
+    /// Device token, kept in the keychain rather than in UserDefaults.
+    var fintaraToken: String { didSet { Keychain.write(fintaraToken) } }
 
     init() {
         defaults.register(defaults: [
@@ -35,7 +39,12 @@ final class Preferences {
         deskew = defaults.bool(forKey: "deskew")
         fileNamePattern = defaults.string(forKey: "fileNamePattern") ?? FileNamePattern.standard
         revealAfterSave = defaults.bool(forKey: "revealAfterSave")
+        fintaraServer = defaults.string(forKey: "fintaraServer") ?? ""
+        fintaraAutoSend = defaults.bool(forKey: "fintaraAutoSend")
+        fintaraToken = Keychain.read() ?? ""
     }
+
+    var fintara: FintaraClient? { FintaraClient(server: fintaraServer, token: fintaraToken) }
 
     var scanOptions: ScanOptions {
         var options = ScanOptions()
@@ -85,6 +94,13 @@ final class AppModel {
     var session: ScanSession?
     var document: PageModel?
     var alert: AppAlert?
+    /// Short confirmation shown at the bottom of the window.
+    var notice: String?
+    /// Folder selected in the library; new scans are filed there.
+    var selectedFolder: URL?
+    /// Where the open document will be saved if it is new.
+    var documentFolder: URL?
+    private(set) var isSending = false
 
     init() {
         restoreFolder()
@@ -149,6 +165,7 @@ final class AppModel {
     func finishScan() {
         guard let session else { return }
         document = PageModel(pages: session.result)
+        documentFolder = selectedFolder ?? folder
         self.session = nil
     }
 
@@ -219,57 +236,169 @@ final class AppModel {
     func closeDocument() { document = nil }
 
     /// Saves into the storage folder. An opened file is overwritten unless `asNewFile`.
-    func save(asNewFile: Bool = false) {
-        guard let document else { return }
-        guard let folder else { return chooseFolder() }
+    @discardableResult
+    func save(asNewFile: Bool = false) -> URL? {
+        guard let document else { return nil }
+        guard let folder else { chooseFolder(); return nil }
         guard !document.visiblePages.isEmpty else {
             alert = AppAlert(title: "Nichts zu sichern", message: "Alle Seiten sind ausgeblendet oder gelöscht.")
-            return
+            return nil
         }
         let url: URL
         if let source = document.sourceURL, !asNewFile {
             url = source
         } else {
             let name = FileNamePattern.fileName(pattern: preferences.fileNamePattern, title: document.title)
-            url = FileNamePattern.uniqueURL(for: name, in: folder)
+            let target = (asNewFile ? document.sourceURL?.deletingLastPathComponent() : nil) ?? documentFolder ?? folder
+            url = FileNamePattern.uniqueURL(for: name, in: target)
         }
         do {
             try PDFExporter.write(PDFExporter.document(document.exportItems, title: document.title), to: url)
+            // This content is new to Fintara, even if an earlier version was sent.
+            FintaraMark.clear(url)
             document.markSaved(as: url)
             library.reload()
             if preferences.revealAfterSave { NSWorkspace.shared.activateFileViewerSelecting([url]) }
+            if preferences.fintaraAutoSend, preferences.fintara != nil { Task { await sendToFintara([url]) } }
+            return url
         } catch {
             alert = AppAlert(title: "Sichern fehlgeschlagen",
                              message: "\(error.localizedDescription)\nIst der Ablageordner noch vorhanden?",
                              offersFolderChoice: true)
+            return nil
+        }
+    }
+
+    // MARK: Fintara
+
+    /// Saves the open document if needed, then sends it.
+    func sendDocumentToFintara() async {
+        guard let document else { return }
+        if document.hasChanges || document.sourceURL == nil {
+            // With auto-send on, saving already hands the file over.
+            guard save() != nil, !preferences.fintaraAutoSend else { return }
+        }
+        if let url = document.sourceURL { await sendToFintara([url]) }
+    }
+
+    func sendToFintara(_ urls: [URL]) async {
+        guard let client = preferences.fintara else {
+            alert = AppAlert(title: "Fintara ist nicht eingerichtet",
+                             message: "Trag in den Einstellungen unter „Fintara“ die Adresse und einen Geräte-Schlüssel ein.")
+            return
+        }
+        let files = urls.filter { !LibraryStore.isDirectory($0) }
+        guard !files.isEmpty else { return }
+        isSending = true
+        defer { isSending = false }
+        var sent = 0, known = 0
+        for url in files {
+            do {
+                let result = try await client.upload(url)
+                FintaraMark.set(url)
+                if result.alreadyKnown { known += 1 } else { sent += 1 }
+            } catch {
+                library.reload()
+                alert = AppAlert(title: "Übergabe an Fintara fehlgeschlagen",
+                                 message: "\(url.lastPathComponent): \(error.localizedDescription)\nDie Datei bleibt unverändert im Ablageordner.")
+                return
+            }
+        }
+        library.reload()
+        let parts = [sent > 0 ? "\(sent == 1 ? "Dokument" : "\(sent) Dokumente") an Fintara übergeben" : nil,
+                     known > 0 ? "\(known == 1 ? "1 war" : "\(known) waren") schon in Fintara" : nil]
+        show(parts.compactMap { $0 }.joined(separator: " · "))
+    }
+
+    func show(_ message: String) {
+        notice = message
+        Task {
+            try? await Task.sleep(for: .seconds(4))
+            if notice == message { notice = nil }
         }
     }
 
     // MARK: Library actions
 
-    func rename(_ item: LibraryStore.Item, to newName: String) {
-        let trimmed = newName.trimmingCharacters(in: .whitespaces)
-        guard !trimmed.isEmpty else { return }
-        let target = item.url.deletingLastPathComponent().appending(path: trimmed.hasSuffix(".pdf") ? trimmed : trimmed + ".pdf")
+    func rename(_ url: URL, to newName: String) {
         do {
-            try FileManager.default.moveItem(at: item.url, to: target)
-            if document?.sourceURL == item.url { document?.sourceURL = target }
+            let target = try library.rename(url, to: newName)
+            follow(moves: [(url, target)])
         } catch {
             alert = AppAlert(title: "Umbenennen fehlgeschlagen", message: error.localizedDescription)
         }
     }
 
-    func moveToTrash(_ item: LibraryStore.Item) {
+    /// Creates a folder in the selected folder (or the storage folder) and returns it.
+    func createFolder(in parent: URL? = nil) -> URL? {
+        guard let parent = parent ?? selectedFolder ?? folder else { return nil }
         do {
-            try FileManager.default.trashItem(at: item.url, resultingItemURL: nil)
-            if document?.sourceURL == item.url, document?.hasChanges == false { document = nil }
+            return try library.createFolder(in: parent)
         } catch {
-            alert = AppAlert(title: "Löschen fehlgeschlagen", message: error.localizedDescription)
+            alert = AppAlert(title: "Ordner anlegen fehlgeschlagen", message: error.localizedDescription)
+            return nil
         }
     }
 
-    func openInPreview(_ item: LibraryStore.Item) {
+    func move(_ urls: [URL], into target: URL) {
+        do {
+            follow(moves: try library.move(urls, into: target))
+        } catch {
+            alert = AppAlert(title: "Verschieben fehlgeschlagen", message: error.localizedDescription)
+        }
+    }
+
+    /// Keeps the open document and the scan target pointing at files that moved.
+    private func follow(moves: [(from: URL, to: URL)]) {
+        for (old, new) in moves {
+            if let source = document?.sourceURL, source.path.hasPrefix(old.path) {
+                document?.sourceURL = URL(filePath: new.path + source.path.dropFirst(old.path.count))
+            }
+            if selectedFolder == old { selectedFolder = new }
+            if documentFolder == old { documentFolder = new }
+        }
+    }
+
+    func moveToTrash(_ urls: [URL]) {
+        for url in urls {
+            do {
+                try FileManager.default.trashItem(at: url, resultingItemURL: nil)
+                if document?.sourceURL == url, document?.hasChanges == false { document = nil }
+                if selectedFolder == url { selectedFolder = nil }
+            } catch {
+                alert = AppAlert(title: "In den Papierkorb legen fehlgeschlagen", message: "\(url.lastPathComponent): \(error.localizedDescription)")
+            }
+        }
+        library.reload()
+    }
+
+    func openInPreview(_ urls: [URL]) {
         let preview = URL(filePath: "/System/Applications/Preview.app")
-        NSWorkspace.shared.open([item.url], withApplicationAt: preview, configuration: NSWorkspace.OpenConfiguration())
+        NSWorkspace.shared.open(urls, withApplicationAt: preview, configuration: NSWorkspace.OpenConfiguration())
+    }
+}
+
+/// The Fintara device token as a generic password in the user's keychain.
+enum Keychain {
+    private static var query: [String: Any] { [
+        kSecClass as String: kSecClassGenericPassword,
+        kSecAttrService as String: "BriefScan Fintara",
+        kSecAttrAccount as String: "device-token",
+    ] }
+
+    static func read() -> String? {
+        var lookup = query
+        lookup[kSecReturnData as String] = true
+        var result: CFTypeRef?
+        guard SecItemCopyMatching(lookup as CFDictionary, &result) == errSecSuccess, let data = result as? Data else { return nil }
+        return String(data: data, encoding: .utf8)
+    }
+
+    static func write(_ token: String) {
+        SecItemDelete(query as CFDictionary)
+        guard !token.isEmpty else { return }
+        var item = query
+        item[kSecValueData as String] = Data(token.utf8)
+        SecItemAdd(item as CFDictionary, nil)
     }
 }

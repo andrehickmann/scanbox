@@ -57,6 +57,18 @@ struct MainView: View {
                                        description: Text("Wähle links ein PDF oder starte mit ⌘N einen neuen Scan."))
             }
         }
+        .overlay(alignment: .bottom) {
+            if let notice = model.notice {
+                Label(notice, systemImage: "checkmark.circle.fill")
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 9)
+                    .background(.regularMaterial, in: Capsule())
+                    .shadow(radius: 6, y: 2)
+                    .padding(.bottom, 64)
+                    .transition(.move(edge: .bottom).combined(with: .opacity))
+            }
+        }
+        .animation(.easeInOut(duration: 0.2), value: model.notice)
         .toolbar {
             ToolbarItem(placement: .status) { ScannerStatusView() }
             ToolbarItem(placement: .primaryAction) { NewScanButton() }

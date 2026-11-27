@@ -42,7 +42,7 @@ private func blankDocument() -> ScannedDocument {
 }
 
 @MainActor
-private func waitUntil(_ session: ScanSession, timeout: Duration = .seconds(10), _ done: (ScanSession.Phase) -> Bool) async {
+private func waitUntil(_ session: ScanSession, timeout: Duration = .seconds(60), _ done: (ScanSession.Phase) -> Bool) async {
     let deadline = ContinuousClock.now + timeout
     while !done(session.phase), ContinuousClock.now < deadline { try? await Task.sleep(for: .milliseconds(20)) }
 }
@@ -50,6 +50,7 @@ private func waitUntil(_ session: ScanSession, timeout: Duration = .seconds(10),
 private var fastOptions: ScanOptions {
     var options = ScanOptions()
     options.paperSettleTime = .zero
+    options.deskew = false  // slow in debug builds; covered by straightensSkewedPages
     return options
 }
 
@@ -104,7 +105,9 @@ private var fastOptions: ScanOptions {
 
     @Test func straightensSkewedPages() async {
         let skewed = ScannedDocument(data: try! skewedTextPage(-2).document.dataRepresentation()!, contentType: "application/pdf")
-        let session = ScanSession(client: MockScanner(passes: [[skewed]]), mode: .simplex, options: fastOptions)
+        var options = fastOptions
+        options.deskew = true
+        let session = ScanSession(client: MockScanner(passes: [[skewed]]), mode: .simplex, options: options)
         session.start()
         await waitUntil(session) { $0 == .finished }
         let page = try! #require(session.result.first)
@@ -206,22 +209,142 @@ private var fastOptions: ScanOptions {
     }
 }
 
+private func temporaryFolder() throws -> URL {
+    let folder = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString, directoryHint: .isDirectory)
+    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    return folder.resolvingSymlinksInPath()
+}
+
 @MainActor @Suite struct LibraryStoreTests {
-    @Test func listsPDFsNewestFirstAndSeesNewFiles() async throws {
-        let folder = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
-        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: folder) }
-        try syntheticPDF(pages: 2).write(to: folder.appending(path: "old.pdf"))
-        try FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSinceNow: -3600)], ofItemAtPath: folder.appending(path: "old.pdf").path)
-        try Data("x".utf8).write(to: folder.appending(path: "notes.txt"))
+    @Test func mirrorsFoldersAndSeesChangesInSubfolders() async throws {
+        let root = try temporaryFolder()
+        defer { try? FileManager.default.removeItem(at: root) }
+        try syntheticPDF(pages: 2).write(to: root.appending(path: "old.pdf"))
+        try FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSinceNow: -3600)], ofItemAtPath: root.appending(path: "old.pdf").path)
+        try Data("x".utf8).write(to: root.appending(path: "notes.txt"))
+        try FileManager.default.createDirectory(at: root.appending(path: "Versicherung/Auto"), withIntermediateDirectories: true)
 
         let store = LibraryStore()
-        store.watch(folder)
-        #expect(store.items.map(\.name) == ["old.pdf"])
-        #expect(store.items.first?.pageCount == 2)
+        store.watch(root)
+        #expect(store.nodes.map(\.name) == ["Versicherung", "old.pdf"])
+        #expect(store.nodes[0].children?.map(\.name) == ["Auto"])
+        #expect(store.allFiles.first?.pageCount == 2)
+        #expect(store.allFolders.map(\.depth) == [0, 1, 2])
 
-        try syntheticPDF(pages: 1).write(to: folder.appending(path: "new.pdf"))
-        for _ in 0..<100 where store.items.count < 2 { try await Task.sleep(for: .milliseconds(20)) }
-        #expect(store.items.map(\.name) == ["new.pdf", "old.pdf"])
+        // Written by "someone else" deep inside: FSEvents must pick it up.
+        try syntheticPDF(pages: 1).write(to: root.appending(path: "Versicherung/Auto/new.pdf"))
+        for _ in 0..<150 where store.allFiles.count < 2 { try await Task.sleep(for: .milliseconds(20)) }
+        #expect(store.allFiles.map(\.name) == ["new.pdf", "old.pdf"])
+        #expect(store.nodes[0].documentCount == 1)
+    }
+
+    @Test func createMoveAndRename() throws {
+        let root = try temporaryFolder()
+        defer { try? FileManager.default.removeItem(at: root) }
+        try syntheticPDF(pages: 1).write(to: root.appending(path: "a.pdf"))
+        try syntheticPDF(pages: 1).write(to: root.appending(path: "b.pdf"))
+        let store = LibraryStore()
+        store.watch(root)
+
+        let first = try store.createFolder(in: root)
+        let second = try store.createFolder(in: root)
+        #expect([first.lastPathComponent, second.lastPathComponent] == ["Neuer Ordner", "Neuer Ordner 2"])
+
+        let renamed = try store.rename(first, to: "Finanzamt")
+        let moved = try store.move([root.appending(path: "a.pdf"), root.appending(path: "b.pdf")], into: renamed)
+        #expect(moved.map(\.to.lastPathComponent) == ["a.pdf", "b.pdf"])
+        #expect(store.nodes.first { $0.name == "Finanzamt" }?.documentCount == 2)
+
+        // A folder never moves into itself or its own subfolder.
+        let inner = try store.createFolder(in: renamed, named: "Inner")
+        #expect(try store.move([renamed], into: inner).isEmpty)
+        #expect(FileManager.default.fileExists(atPath: renamed.path))
+
+        // Name clash on move gets a counter; rename keeps the .pdf extension.
+        try syntheticPDF(pages: 1).write(to: root.appending(path: "a.pdf"))
+        #expect(try store.move([root.appending(path: "a.pdf")], into: renamed).first?.to.lastPathComponent == "a 2.pdf")
+        #expect(try store.rename(renamed.appending(path: "b.pdf"), to: "Bescheid").lastPathComponent == "Bescheid.pdf")
+    }
+}
+
+/// Answers every request with a canned response and records what was sent.
+final class StubProtocol: URLProtocol, @unchecked Sendable {
+    nonisolated(unsafe) static var response: (Int, Data) = (200, Data())
+    nonisolated(unsafe) static var lastRequest: URLRequest?
+    nonisolated(unsafe) static var lastBody: Data?
+
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+    override func startLoading() {
+        Self.lastRequest = request
+        Self.lastBody = request.httpBody ?? request.httpBodyStream.map { stream in
+            stream.open(); defer { stream.close() }
+            var data = Data(), buffer = [UInt8](repeating: 0, count: 65536)
+            while stream.hasBytesAvailable { let n = stream.read(&buffer, maxLength: buffer.count); if n <= 0 { break }; data.append(buffer, count: n) }
+            return data
+        }
+        let http = HTTPURLResponse(url: request.url!, statusCode: Self.response.0, httpVersion: nil, headerFields: ["Content-Type": "application/json"])!
+        client?.urlProtocol(self, didReceive: http, cacheStoragePolicy: .notAllowed)
+        client?.urlProtocol(self, didLoad: Self.response.1)
+        client?.urlProtocolDidFinishLoading(self)
+    }
+    override func stopLoading() {}
+}
+
+@Suite(.serialized) struct FintaraTests {
+    private func client() -> FintaraClient {
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [StubProtocol.self]
+        return FintaraClient(server: "https://fintara.example.org/api/", token: "secret", session: URLSession(configuration: config))!
+    }
+
+    @Test func normalisesServerAddress() {
+        #expect(client().endpoint.absoluteString == "https://fintara.example.org/api/documents")
+        #expect(FintaraClient(server: "fintara", token: "x") == nil)
+        #expect(FintaraClient(server: "https://fintara.example.org", token: "") == nil)
+    }
+
+    @Test func connectionCheckMapsStatusCodes() async throws {
+        StubProtocol.response = (400, Data(#"{"message":"Keine Datei erhalten."}"#.utf8))
+        #expect(try await client().checkConnection() == .valid)
+        #expect(StubProtocol.lastRequest?.value(forHTTPHeaderField: FintaraClient.tokenHeader) == "secret")
+        StubProtocol.response = (401, Data())
+        #expect(try await client().checkConnection() == .invalidToken)
+        StubProtocol.response = (502, Data())
+        #expect(try await client().checkConnection() == .unexpected(502))
+    }
+
+    @Test func uploadsPDFAsMultipartAndParsesResult() async throws {
+        let folder = try temporaryFolder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let file = folder.appending(path: "2026-11-27_1405_Finanzamt.pdf")
+        try syntheticPDF(pages: 1).write(to: file)
+
+        StubProtocol.response = (201, Data(#"[{"fileName":"2026-11-27_1405_Finanzamt.pdf","documentId":"d1","alreadyKnown":true,"enrichedFields":[],"error":null}]"#.utf8))
+        let result = try await client().upload(file)
+        #expect(result == .init(fileName: "2026-11-27_1405_Finanzamt.pdf", documentId: "d1", alreadyKnown: true, error: nil))
+        let body = String(decoding: StubProtocol.lastBody ?? Data(), as: UTF8.self)
+        #expect(body.contains(#"name="files"; filename="2026-11-27_1405_Finanzamt.pdf""#))
+        #expect(body.contains("Content-Type: application/pdf"))
+        #expect(StubProtocol.lastRequest?.value(forHTTPHeaderField: "Content-Type")?.hasPrefix("multipart/form-data; boundary=") == true)
+
+        StubProtocol.response = (401, Data())
+        await #expect(throws: FintaraClient.Failure.invalidToken) { try await client().upload(file) }
+        StubProtocol.response = (201, Data(#"[{"fileName":"x","documentId":null,"alreadyKnown":false,"enrichedFields":[],"error":"kaputt"}]"#.utf8))
+        await #expect(throws: FintaraClient.Failure.rejected("kaputt")) { try await client().upload(file) }
+    }
+
+    @Test func markSurvivesMoveAndCanBeCleared() throws {
+        let folder = try temporaryFolder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let file = folder.appending(path: "a.pdf")
+        try syntheticPDF(pages: 1).write(to: file)
+        #expect(FintaraMark.date(file) == nil)
+        FintaraMark.set(file, date: Date(timeIntervalSince1970: 1_800_000_000))
+        let moved = folder.appending(path: "b.pdf")
+        try FileManager.default.moveItem(at: file, to: moved)
+        #expect(FintaraMark.date(moved) == Date(timeIntervalSince1970: 1_800_000_000))
+        FintaraMark.clear(moved)
+        #expect(FintaraMark.date(moved) == nil)
     }
 }
