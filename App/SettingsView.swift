@@ -125,7 +125,13 @@ private struct ScanSettingsTab: View {
             } footer: {
                 Text("Großzügiger stellen, wenn die Vorderseite durch dünnes Papier scheint. Leere Seiten werden nur markiert, nicht gelöscht.")
             }
-            Toggle("Schief eingezogene Seiten automatisch begradigen", isOn: $preferences.deskew)
+            Section {
+                Toggle("Schief eingezogene Seiten automatisch begradigen", isOn: $preferences.deskew)
+                Toggle("Seiten automatisch aufrichten (Hochformat)", isOn: $preferences.autoRotate)
+                Toggle("Text erkennen und durchsuchbar machen", isOn: $preferences.recognizeText)
+            } footer: {
+                Text("Aufrichten dreht nur, wenn der Text eindeutig anders herum steht. Die Texterkennung legt eine unsichtbare Textebene ins PDF; Spotlight, Vorschau und die Suche in Scanbox finden den Inhalt dann.")
+            }
         }
         .formStyle(.grouped)
     }
@@ -142,6 +148,15 @@ private struct SaveSettings: View {
                 LabeledContent("Beispiel", value: FileNamePattern.fileName(pattern: preferences.fileNamePattern, title: "Finanzamt"))
             } footer: {
                 Text("Platzhalter: {datum}, {uhrzeit}, {titel}")
+            }
+            Section {
+                Picker("Komprimierung", selection: $preferences.compression) {
+                    Text("Original").tag(Compression.original)
+                    Text("Mittel · 200 dpi, JPEG 70 %").tag(Compression.medium)
+                    Text("Klein · 150 dpi, Graustufen, JPEG 50 %").tag(Compression.small)
+                }
+            } footer: {
+                Text("Gilt beim Sichern. Am meisten spart schon das Scannen in Graustufen mit 200–300 dpi. Vorhandene PDFs verkleinerst du per Rechtsklick → „Verkleinern …“.")
             }
         }
         .formStyle(.grouped)

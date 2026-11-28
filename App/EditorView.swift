@@ -11,7 +11,10 @@ struct EditorView: View {
     @AppStorage("thumbnailWidth") private var thumbnailWidth: Double = 130
     @State private var zoomed: ViewerStart?
     @State private var confirmClose = false
-    @State private var straightening = false
+    @State private var working = false
+    @State private var splitAt: ViewerStart?
+    @State private var firstTitle = ""
+    @State private var secondTitle = ""
 
     private var selectedPages: [Page] { document.pages.filter { selection.contains($0.id) } }
 
@@ -31,6 +34,7 @@ struct EditorView: View {
         .sheet(item: $zoomed) { start in
             PageViewer(pages: document.pages, startingAt: start.id)
         }
+        .sheet(item: $splitAt) { start in splitSheet(at: start.id) }
         .confirmationDialog("Änderungen verwerfen?", isPresented: $confirmClose) {
             Button("Verwerfen", role: .destructive) { model.closeDocument() }
         } message: {
@@ -44,11 +48,22 @@ struct EditorView: View {
             TextField("z. B. Finanzamt", text: $document.title)
                 .textFieldStyle(.roundedBorder)
                 .frame(maxWidth: 280)
-            Text("→ " + targetName)
-                .font(.callout.monospaced())
-                .foregroundStyle(.secondary)
-                .lineLimit(1)
-                .truncationMode(.middle)
+            if document.title.isEmpty, let suggestion = document.suggestedTitle {
+                Button {
+                    document.title = suggestion
+                } label: {
+                    Label("Vorschlag: \(suggestion)", systemImage: "text.badge.plus")
+                        .lineLimit(1)
+                }
+                .buttonStyle(.bordered)
+                .help("Aus dem erkannten Text der ersten Seite übernehmen")
+            } else {
+                Text("→ " + targetName)
+                    .font(.callout.monospaced())
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+            }
             Spacer()
         }
         .padding(.horizontal, 16)
@@ -87,9 +102,14 @@ struct EditorView: View {
             Button { Task { await straighten() } } label: {
                 Label(allStraightened ? "Begradigung aufheben" : "Begradigen", systemImage: "level")
             }
-            .disabled(straightening)
+            .disabled(working)
             .help("Leicht schief eingezogene Seiten gerade stellen")
-            if straightening { ProgressView().controlSize(.small) }
+            Button { Task { await turnUpright() } } label: {
+                Label("Aufrichten", systemImage: "arrow.up.doc")
+            }
+            .disabled(working)
+            .help("Seiten anhand des Textes ins Hochformat drehen")
+            if working { ProgressView().controlSize(.small) }
 
             Spacer()
             Image(systemName: "photo").imageScale(.small).foregroundStyle(.secondary)
@@ -98,7 +118,7 @@ struct EditorView: View {
         }
         .labelStyle(.titleAndIcon)
         .buttonStyle(.borderless)
-        .disabled(selection.isEmpty && !straightening)
+        .disabled(selection.isEmpty && !working)
         .padding(.horizontal, 16)
         .padding(.vertical, 7)
         .background(.bar)
@@ -124,22 +144,30 @@ struct EditorView: View {
                     // to see whether a double click follows.
                     .onTapGesture(count: 2) { zoomed = ViewerStart(id: page.id) }
                     .simultaneousGesture(TapGesture().onEnded { click(page.id) })
-                    .draggable(page.id.uuidString) {
+                    .draggable(Self.dragURL(for: page.id)) {
                         PageThumbnail(page: page, width: 80)
                     }
-                    .dropDestination(for: String.self) { items, _ in
+                    .dropDestination(for: URL.self) { items, _ in
                         drop(items, before: page.id)
                     }
                     .contextMenu {
                         Button("Großansicht") { zoomed = ViewerStart(id: page.id) }
                         Button(page.isHidden ? "Einblenden" : "Ausblenden") { document.setHidden([page.id], !page.isHidden) }
+                        if index > 0 {
+                            Button("Vor dieser Seite teilen …") {
+                                firstTitle = document.title
+                                secondTitle = ""
+                                splitAt = ViewerStart(id: page.id)
+                            }
+                        }
+                        Divider()
                         Button("Löschen", role: .destructive) { document.delete([page.id]) }
                     }
                 }
             }
             .padding(20)
         }
-        .dropDestination(for: String.self) { items, _ in drop(items, before: nil) }
+        .dropDestination(for: URL.self) { items, _ in drop(items, before: nil) }
         .background {
             Color(nsColor: .controlBackgroundColor)
                 .onTapGesture { selection = [] }
@@ -152,8 +180,23 @@ struct EditorView: View {
             Text("\(document.pages.count) Seiten" + (visible == document.pages.count ? "" : ", \(visible) werden gesichert"))
                 .foregroundStyle(.secondary)
                 .monospacedDigit()
-            if document.hasChanges { Text("· ungesichert").foregroundStyle(.orange) }
+            if let progress = model.saveProgress {
+                ProgressView(value: Double(progress.done), total: Double(max(progress.total, 1)))
+                    .frame(width: 90)
+                Text("Sichere … \(progress.done)/\(progress.total)").foregroundStyle(.secondary).monospacedDigit()
+            } else if document.hasChanges {
+                Text("· ungesichert").foregroundStyle(.orange)
+            }
             Spacer()
+            Menu {
+                Button("Einzug, beidseitig") { model.startScan(.duplex, appending: true) }
+                Button("Einzug, einseitig") { model.startScan(.simplex, appending: true) }
+                Button("Vom Glas") { model.startScan(.platen, appending: true) }
+            } label: {
+                Label("Seiten hinzuscannen", systemImage: "plus.rectangle.on.rectangle")
+            }
+            .fixedSize()
+            .help("Weitere Seiten scannen und hinten anhängen. PDFs aus der Liste lassen sich auch direkt hierher ziehen.")
             if document.sourceURL == nil {
                 targetPicker
             } else if let folder = document.sourceURL?.deletingLastPathComponent() {
@@ -165,9 +208,9 @@ struct EditorView: View {
                 if document.hasChanges { confirmClose = true } else { model.closeDocument() }
             }
             if document.sourceURL != nil {
-                Button("Als neue Datei sichern") { model.save(asNewFile: true) }
+                Button("Als neue Datei sichern") { Task { await model.save(asNewFile: true) } }
             }
-            if model.preferences.fintara != nil {
+            if model.preferences.fintaraConfigured {
                 Button {
                     Task { await model.sendDocumentToFintara() }
                 } label: {
@@ -177,9 +220,9 @@ struct EditorView: View {
                 .help(document.sourceURL.flatMap(FintaraMark.date).map { "Zuletzt übergeben am \($0.formatted(date: .numeric, time: .shortened))" }
                       ?? "Sichert das Dokument, falls nötig, und legt es in den Posteingang von Fintara")
             }
-            Button("Sichern") { model.save() }
+            Button("Sichern") { Task { await model.save() } }
                 .buttonStyle(.borderedProminent)
-                .disabled(!document.hasChanges && document.sourceURL != nil)
+                .disabled((!document.hasChanges && document.sourceURL != nil) || model.saveProgress != nil)
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 10)
@@ -213,12 +256,22 @@ struct EditorView: View {
         }
     }
 
-    /// Dragging a selected page moves the whole selection.
-    private func drop(_ items: [String], before target: Page.ID?) -> Bool {
-        let dragged = Set(items.compactMap(UUID.init(uuidString:)))
-        guard !dragged.isEmpty else { return false }
-        let moving = dragged.isSubset(of: selection) ? selection : dragged
-        document.move(moving, before: target)
+    /// Pages are dragged as `scanbox-page:<id>`, so one drop target takes both page moves
+    /// and PDF files from the library (which get inserted).
+    static func dragURL(for id: Page.ID) -> URL { URL(string: "scanbox-page:\(id.uuidString)")! }
+
+    private func drop(_ items: [URL], before target: Page.ID?) -> Bool {
+        let dragged = Set(items.filter { $0.scheme == "scanbox-page" }.compactMap { UUID(uuidString: $0.absoluteString.replacingOccurrences(of: "scanbox-page:", with: "")) })
+        if !dragged.isEmpty {
+            // Dragging a selected page moves the whole selection.
+            document.move(dragged.isSubset(of: selection) ? selection : dragged, before: target)
+            return true
+        }
+        let files = items.filter(\.isFileURL)
+        let pages = model.pages(of: files)
+        guard !pages.isEmpty else { return false }
+        document.insert(pages, before: target)
+        model.show("\(pages.count) Seiten aus \(files.count == 1 ? files[0].lastPathComponent : "\(files.count) Dateien") eingefügt")
         return true
     }
 
@@ -231,14 +284,62 @@ struct EditorView: View {
         // Pages from existing PDFs have not been analysed yet.
         let pending = selectedPages.filter { !$0.canToggleStraightening }
         guard !pending.isEmpty else { return }
-        straightening = true
-        defer { straightening = false }
+        working = true
+        defer { working = false }
         let data = pending.compactMap { $0.original.document.dataRepresentation() }
-        let results = await PageProcessor.straighten(data)
+        // Orientation matters: sideways text must be measured sideways.
+        let results = await PageProcessor.analyse(data, options: ProcessingOptions(deskew: true, autoRotate: false, recognizeText: false))
         undoManager?.beginUndoGrouping()
         for (page, result) in zip(pending, results) where result.straightened != nil {
-            if let straightened = Page(result) { document.replace(page.id, with: straightened) }
+            if var straightened = Page(result) {
+                straightened.rotation = page.rotation
+                document.replace(page.id, with: straightened)
+            }
         }
         undoManager?.endUndoGrouping()
+    }
+
+    /// Turns the selected pages upright based on their text.
+    private func turnUpright() async {
+        let pages = selectedPages
+        guard !pages.isEmpty else { return }
+        working = true
+        defer { working = false }
+        let data = pages.compactMap { $0.content.document.dataRepresentation() }
+        let results = await PageProcessor.analyse(data, options: ProcessingOptions(deskew: false, autoRotate: true, recognizeText: false))
+        var rotations: [Page.ID: Int] = [:]
+        for (page, result) in zip(pages, results) {
+            if let rotation = result.uprightRotation, rotation != page.rotation { rotations[page.id] = rotation }
+        }
+        document.setRotations(rotations)
+        let unclear = zip(pages, results).filter { $0.1.uprightRotation == nil }.count
+        model.show(rotations.isEmpty && unclear == 0 ? "Alle Seiten stehen schon richtig"
+                   : "\(rotations.count) Seiten gedreht" + (unclear > 0 ? ", \(unclear) ohne eindeutigen Text" : ""))
+    }
+
+    private func splitSheet(at id: Page.ID) -> some View {
+        let index = document.pages.firstIndex { $0.id == id } ?? 0
+        return VStack(alignment: .leading, spacing: 16) {
+            Text("Dokument teilen").font(.title3.weight(.semibold))
+            Text("Seiten 1–\(index) und \(index + 1)–\(document.pages.count) werden als zwei Dateien gesichert. Ausgeblendete Seiten bleiben weg.")
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            Form {
+                TextField("Titel Teil 1", text: $firstTitle)
+                TextField("Titel Teil 2", text: $secondTitle, prompt: Text("z. B. Stadtwerke"))
+            }
+            HStack {
+                Spacer()
+                Button("Abbrechen") { splitAt = nil }.keyboardShortcut(.cancelAction)
+                Button("Teilen und sichern") {
+                    splitAt = nil
+                    Task { await model.split(before: id, firstTitle: firstTitle, secondTitle: secondTitle) }
+                }
+                .keyboardShortcut(.defaultAction)
+                .buttonStyle(.borderedProminent)
+            }
+        }
+        .padding(22)
+        .frame(width: 440)
     }
 }

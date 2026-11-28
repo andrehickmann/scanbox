@@ -16,18 +16,34 @@ final class Preferences {
     var detectBlankPages: Bool { didSet { defaults.set(detectBlankPages, forKey: "detectBlankPages") } }
     var blankThreshold: Double { didSet { defaults.set(blankThreshold, forKey: "blankThreshold") } }
     var deskew: Bool { didSet { defaults.set(deskew, forKey: "deskew") } }
+    var autoRotate: Bool { didSet { defaults.set(autoRotate, forKey: "autoRotate") } }
+    var recognizeText: Bool { didSet { defaults.set(recognizeText, forKey: "recognizeText") } }
+    var compression: Compression { didSet { defaults.set(compression.rawValue, forKey: "compression") } }
     var fileNamePattern: String { didSet { defaults.set(fileNamePattern, forKey: "fileNamePattern") } }
     var revealAfterSave: Bool { didSet { defaults.set(revealAfterSave, forKey: "revealAfterSave") } }
     var fintaraServer: String { didSet { defaults.set(fintaraServer, forKey: "fintaraServer") } }
     var fintaraAutoSend: Bool { didSet { defaults.set(fintaraAutoSend, forKey: "fintaraAutoSend") } }
-    /// Device token, kept in the keychain rather than in UserDefaults.
-    var fintaraToken: String { didSet { Keychain.write(fintaraToken) } }
+    /// Device token, kept in the keychain rather than in UserDefaults. Read on first use:
+    /// after a rebuild macOS asks before handing it out, and that must not block the app start.
+    var fintaraToken: String {
+        get {
+            access(keyPath: \.fintaraToken)
+            if storedToken == nil { storedToken = Keychain.read() ?? "" }
+            return storedToken ?? ""
+        }
+        set {
+            withMutation(keyPath: \.fintaraToken) { storedToken = newValue }
+            Keychain.write(newValue)
+        }
+    }
+    @ObservationIgnored private var storedToken: String?
 
     init() {
         defaults.register(defaults: [
             "colorMode": ColorMode.grayscale.rawValue, "resolution": 300, "duplexByDefault": true,
             "backRotation": 0, "detectBlankPages": true, "blankThreshold": BlankPageDetector.defaultThreshold,
             "deskew": true, "fileNamePattern": FileNamePattern.standard, "revealAfterSave": false,
+            "autoRotate": true, "recognizeText": true, "compression": Compression.original.rawValue,
         ])
         manualHost = defaults.string(forKey: "manualHost") ?? ""
         colorMode = ColorMode(rawValue: defaults.string(forKey: "colorMode") ?? "") ?? .grayscale
@@ -37,14 +53,18 @@ final class Preferences {
         detectBlankPages = defaults.bool(forKey: "detectBlankPages")
         blankThreshold = defaults.double(forKey: "blankThreshold")
         deskew = defaults.bool(forKey: "deskew")
+        autoRotate = defaults.bool(forKey: "autoRotate")
+        recognizeText = defaults.bool(forKey: "recognizeText")
+        compression = Compression(rawValue: defaults.string(forKey: "compression") ?? "") ?? .original
         fileNamePattern = defaults.string(forKey: "fileNamePattern") ?? FileNamePattern.standard
         revealAfterSave = defaults.bool(forKey: "revealAfterSave")
         fintaraServer = defaults.string(forKey: "fintaraServer") ?? ""
         fintaraAutoSend = defaults.bool(forKey: "fintaraAutoSend")
-        fintaraToken = Keychain.read() ?? ""
     }
 
     var fintara: FintaraClient? { FintaraClient(server: fintaraServer, token: fintaraToken) }
+    /// Cheap check for the UI; the token itself is only read when sending.
+    var fintaraConfigured: Bool { !fintaraServer.trimmingCharacters(in: .whitespaces).isEmpty }
 
     var scanOptions: ScanOptions {
         var options = ScanOptions()
@@ -52,7 +72,7 @@ final class Preferences {
         options.settings.resolution = resolution
         options.detectBlankPages = detectBlankPages
         options.blankThreshold = blankThreshold
-        options.deskew = deskew
+        options.processing = ProcessingOptions(deskew: deskew, autoRotate: autoRotate, recognizeText: recognizeText)
         options.backRotation = backRotation
         return options
     }
@@ -101,10 +121,19 @@ final class AppModel {
     /// Where the open document will be saved if it is new.
     var documentFolder: URL?
     private(set) var isSending = false
+    /// Pages written so far while saving, nil when not saving.
+    private(set) var saveProgress: (done: Int, total: Int)?
+    /// The open document gets the scanned pages appended instead of becoming a new one.
+    private(set) var isAppendingScan = false
+    /// Raw pages behind the unsaved document; removed once it is saved or discarded.
+    private var documentRecorders: [SessionRecorder] = []
+    /// Sessions a crash or quit left behind, offered for restoring at launch.
+    var pendingSessions: [SessionRecorder.Stored] = []
 
     init() {
         restoreFolder()
         browser.start()
+        pendingSessions = SessionRecorder.pending()
         Task { await monitorScanner() }
     }
 
@@ -145,33 +174,68 @@ final class AppModel {
         }
     }
 
-    func startScan(_ mode: ScanSession.Mode) {
+    func startScan(_ mode: ScanSession.Mode, appending: Bool = false) {
         guard let host, let client = try? ESCLClient(host: host) else {
             alert = AppAlert(title: "Kein Scanner gefunden",
                              message: "Trag in den Einstellungen unter „Scanner“ die Adresse des Druckers ein.")
             return
         }
-        if document?.hasChanges == true {
+        if !appending, document?.hasChanges == true {
             alert = AppAlert(title: "Ungesicherte Änderungen", message: "Sichere oder verwirf das offene Dokument, bevor du einen neuen Scan startest.")
             return
         }
         session?.cancel()
-        let session = ScanSession(client: client, mode: mode, options: preferences.scanOptions)
+        isAppendingScan = appending && document != nil
+        let session = ScanSession(client: client, mode: mode, options: preferences.scanOptions,
+                                  recorder: try? SessionRecorder(mode: mode))
         self.session = session
         session.start()
     }
 
-    /// Hands the scanned pages to the editor.
+    /// Hands the scanned pages to the editor: a new document, or appended to the open one.
     func finishScan() {
         guard let session else { return }
-        document = PageModel(pages: session.result)
-        documentFolder = selectedFolder ?? folder
+        if isAppendingScan, let document {
+            document.insert(session.result)
+        } else {
+            discardRecorders()
+            document = PageModel(pages: session.result)
+            documentFolder = selectedFolder ?? folder
+        }
+        if let recorder = session.recorder { documentRecorders.append(recorder) }
+        isAppendingScan = false
         self.session = nil
+    }
+
+    private func discardRecorders() {
+        documentRecorders.forEach { $0.discard() }
+        documentRecorders = []
+    }
+
+    /// Rebuilds the documents of interrupted scans into one editor document.
+    func restorePendingSessions() async {
+        let sessions = pendingSessions
+        pendingSessions = []
+        var pages: [Page] = []
+        for stored in sessions { pages += await ScanSession.restore(stored, options: preferences.scanOptions) }
+        guard !pages.isEmpty else { return }
+        let restored = PageModel(pages: pages)
+        restored.markUnsaved()
+        document = restored
+        documentFolder = selectedFolder ?? folder
+        documentRecorders = sessions.map(\.recorder)
+        show("\(pages.count) Seiten wiederhergestellt – bitte prüfen und sichern")
+    }
+
+    func discardPendingSessions() {
+        pendingSessions.forEach { $0.recorder.discard() }
+        pendingSessions = []
     }
 
     func cancelScan() {
         session?.cancel()
         session = nil
+        isAppendingScan = false
     }
 
     // MARK: Folder
@@ -233,12 +297,15 @@ final class AppModel {
         }
     }
 
-    func closeDocument() { document = nil }
+    func closeDocument() {
+        document = nil
+        discardRecorders()
+    }
 
     /// Saves into the storage folder. An opened file is overwritten unless `asNewFile`.
     @discardableResult
-    func save(asNewFile: Bool = false) -> URL? {
-        guard let document else { return nil }
+    func save(asNewFile: Bool = false) async -> URL? {
+        guard let document, saveProgress == nil else { return nil }
         guard let folder else { chooseFolder(); return nil }
         guard !document.visiblePages.isEmpty else {
             alert = AppAlert(title: "Nichts zu sichern", message: "Alle Seiten sind ausgeblendet oder gelöscht.")
@@ -252,21 +319,69 @@ final class AppModel {
             let target = (asNewFile ? document.sourceURL?.deletingLastPathComponent() : nil) ?? documentFolder ?? folder
             url = FileNamePattern.uniqueURL(for: name, in: target)
         }
+        guard await write(document.exportPages, title: document.title, to: url) else { return nil }
+        document.markSaved(as: url)
+        discardRecorders()
+        if preferences.revealAfterSave { NSWorkspace.shared.activateFileViewerSelecting([url]) }
+        if preferences.fintaraAutoSend, preferences.fintaraConfigured { Task { await sendToFintara([url]) } }
+        return url
+    }
+
+    /// Builds the PDF (rotation baked in, compression and text layer as set) and writes it atomically.
+    private func write(_ pages: [ExportPage], title: String, to url: URL) async -> Bool {
+        saveProgress = (0, pages.count)
+        defer { saveProgress = nil }
+        let data = await PDFBuilder.build(pages, title: title, compression: preferences.compression,
+                                          recognizeText: preferences.recognizeText) { done in
+            Task { @MainActor in self.saveProgress = (done, pages.count) }
+        }
         do {
-            try PDFExporter.write(PDFExporter.document(document.exportItems, title: document.title), to: url)
+            guard let data else { throw CocoaError(.fileWriteUnknown) }
+            try PDFExporter.write(data, to: url)
             // This content is new to Fintara, even if an earlier version was sent.
             FintaraMark.clear(url)
-            document.markSaved(as: url)
             library.reload()
-            if preferences.revealAfterSave { NSWorkspace.shared.activateFileViewerSelecting([url]) }
-            if preferences.fintaraAutoSend, preferences.fintara != nil { Task { await sendToFintara([url]) } }
-            return url
+            return true
         } catch {
             alert = AppAlert(title: "Sichern fehlgeschlagen",
                              message: "\(error.localizedDescription)\nIst der Ablageordner noch vorhanden?",
                              offersFolderChoice: true)
-            return nil
+            return false
         }
+    }
+
+    /// Splits the open document in front of `pageID` and saves both parts as files.
+    func split(before pageID: Page.ID, firstTitle: String, secondTitle: String) async {
+        guard let document, let folder, let index = document.pages.firstIndex(where: { $0.id == pageID }), index > 0 else { return }
+        let target = document.sourceURL?.deletingLastPathComponent() ?? documentFolder ?? folder
+        let first = PageModel(pages: Array(document.pages[..<index]), title: firstTitle)
+        let second = PageModel(pages: Array(document.pages[index...]), title: secondTitle)
+        let firstURL = document.sourceURL.flatMap { firstTitle == document.title ? $0 : nil }
+            ?? FileNamePattern.uniqueURL(for: FileNamePattern.fileName(pattern: preferences.fileNamePattern, title: firstTitle), in: target)
+        guard await write(first.exportPages, title: firstTitle, to: firstURL) else { return }
+        let secondURL = FileNamePattern.uniqueURL(for: FileNamePattern.fileName(pattern: preferences.fileNamePattern, title: secondTitle), in: target)
+        guard await write(second.exportPages, title: secondTitle, to: secondURL) else { return }
+        // The old file only goes once both parts are safely written.
+        if let source = document.sourceURL, source != firstURL { try? FileManager.default.trashItem(at: source, resultingItemURL: nil) }
+        discardRecorders()
+        self.document = nil
+        library.reload()
+        show("Geteilt in \(firstURL.lastPathComponent) und \(secondURL.lastPathComponent)")
+    }
+
+    /// Pages of PDF files for inserting into the open document.
+    func pages(of urls: [URL]) -> [Page] {
+        urls.filter { $0.pathExtension.lowercased() == "pdf" }.flatMap { url -> [Page] in
+            guard let data = try? Data(contentsOf: url) else { return [] }
+            return PageDecoder.pages(from: ScannedDocument(data: data, contentType: "application/pdf"), resolution: 300).map { Page(original: $0) }
+        }
+    }
+
+    func append(_ urls: [URL]) {
+        guard let document else { return }
+        let pages = pages(of: urls)
+        document.insert(pages)
+        show("\(pages.count) Seiten angehängt")
     }
 
     // MARK: Fintara
@@ -276,7 +391,7 @@ final class AppModel {
         guard let document else { return }
         if document.hasChanges || document.sourceURL == nil {
             // With auto-send on, saving already hands the file over.
-            guard save() != nil, !preferences.fintaraAutoSend else { return }
+            guard await save() != nil, !preferences.fintaraAutoSend else { return }
         }
         if let url = document.sourceURL { await sendToFintara([url]) }
     }

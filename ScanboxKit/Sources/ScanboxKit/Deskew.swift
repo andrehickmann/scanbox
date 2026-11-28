@@ -13,27 +13,32 @@ public enum Deskew {
     ///
     /// Projection profile: for each candidate angle, dark pixels are binned by their distance
     /// along the page's vertical axis; aligned text lines give the sharpest (highest-variance) profile.
-    public static func angle(of single: SinglePagePDF) -> Double? {
+    /// `textIsVertical`: the page lies sideways (text runs up or down), so the profile is taken
+    /// on points turned by 90°; the returned angle is still the one to undo on the page as is.
+    public static func angle(of single: SinglePagePDF, textIsVertical: Bool = false) -> Double? {
         guard let bitmap = GrayBitmap(single, dpi: 100) else { return nil }
         let marginX = bitmap.width * 5 / 100, marginY = bitmap.height * 5 / 100
         let centerX = Double(bitmap.width) / 2, centerY = Double(bitmap.height) / 2
         var xs: [Double] = [], ys: [Double] = []
         for row in marginY..<(bitmap.height - marginY) {
             for column in marginX..<(bitmap.width - marginX) where bitmap[column, row] < 128 {
-                xs.append(Double(column) - centerX)
-                ys.append(centerY - Double(row))
+                let x = Double(column) - centerX, y = centerY - Double(row)
+                // Turning every point by -90° makes vertical text lines horizontal; a rotation
+                // (not a mirror), so the skew angle keeps its sign.
+                xs.append(textIsVertical ? y : x)
+                ys.append(textIsVertical ? -x : y)
             }
         }
         guard xs.count >= 500 else { return nil }
 
-        let binCount = bitmap.height * 2
+        let binCount = max(bitmap.width, bitmap.height) * 2
         var bins = [Int](repeating: 0, count: binCount)
         func score(_ degrees: Double) -> Double {
             let radians = degrees * .pi / 180
             let cosine = cos(radians), sine = sin(radians)
             for index in bins.indices { bins[index] = 0 }
             for index in xs.indices {
-                let bin = Int(ys[index] * cosine - xs[index] * sine) + bitmap.height
+                let bin = Int(ys[index] * cosine - xs[index] * sine) + binCount / 2
                 if bin >= 0, bin < binCount { bins[bin] += 1 }
             }
             return bins.reduce(0) { $0 + Double($1 * $1) }
@@ -70,8 +75,8 @@ public enum Deskew {
     }
 
     /// Detects and corrects skew. Returns the page unchanged (angle 0) if it is straight enough or blank.
-    public static func straighten(_ single: SinglePagePDF) -> (page: SinglePagePDF, angle: Double) {
-        guard let angle = angle(of: single), abs(angle) >= minimumAngle,
+    public static func straighten(_ single: SinglePagePDF, textIsVertical: Bool = false) -> (page: SinglePagePDF, angle: Double) {
+        guard let angle = angle(of: single, textIsVertical: textIsVertical), abs(angle) >= minimumAngle,
               let straight = straightened(single, by: angle)
         else { return (single, 0) }
         return (straight, angle)

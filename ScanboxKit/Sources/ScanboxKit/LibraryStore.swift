@@ -1,5 +1,6 @@
 import CoreGraphics
 import CoreServices
+import PDFKit
 import Foundation
 
 /// Mirror of the storage folder: subfolders (alphabetical) and PDFs (newest first),
@@ -30,6 +31,10 @@ public final class LibraryStore {
     public private(set) var error: Error?
 
     @ObservationIgnored private var stream: FSEventStreamRef?
+    /// Text of each PDF (its text layer), filled on demand for searching.
+    @ObservationIgnored private var textIndex: [URL: (modified: Date, text: String)] = [:]
+    /// Bumped when the text index grows, so search results refresh.
+    public private(set) var indexVersion = 0
 
     public init() {}
 
@@ -112,6 +117,54 @@ public final class LibraryStore {
         folders.sort { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
         files.sort { $0.modified > $1.modified }
         return folders + files
+    }
+
+    // MARK: Search
+
+    public struct Match: Identifiable, Sendable {
+        public var node: Node
+        /// Excerpt around the hit if it was found in the text rather than the name.
+        public var excerpt: String?
+        public var id: URL { node.url }
+    }
+
+    /// Files whose name or text contains `query`, newest first. Text is searched as far as
+    /// `indexText()` has read it.
+    public func search(_ query: String) -> [Match] {
+        let query = query.trimmingCharacters(in: .whitespaces)
+        guard !query.isEmpty else { return [] }
+        return allFiles.compactMap { node in
+            if node.name.localizedCaseInsensitiveContains(query) { return Match(node: node) }
+            guard let text = textIndex[node.url]?.text,
+                  let range = text.range(of: query, options: [.caseInsensitive, .diacriticInsensitive]) else { return nil }
+            return Match(node: node, excerpt: Self.excerpt(text, around: range))
+        }
+    }
+
+    /// Reads the text layer of every PDF not indexed yet (or changed since), off the main actor.
+    public func indexText() async {
+        let pending = allFiles.filter { textIndex[$0.url]?.modified != $0.modified }
+        guard !pending.isEmpty else { return }
+        let texts = await Self.readText(pending.map(\.url))
+        for node in pending { textIndex[node.url] = (node.modified, texts[node.url] ?? "") }
+        indexVersion += 1
+    }
+
+    @concurrent
+    private static func readText(_ urls: [URL]) async -> [URL: String] {
+        var result: [URL: String] = [:]
+        for url in urls {
+            guard let document = PDFDocument(url: url) else { continue }
+            result[url] = document.string ?? ""
+        }
+        return result
+    }
+
+    static func excerpt(_ text: String, around range: Range<String.Index>) -> String {
+        let start = text.index(range.lowerBound, offsetBy: -30, limitedBy: text.startIndex) ?? text.startIndex
+        let end = text.index(range.upperBound, offsetBy: 40, limitedBy: text.endIndex) ?? text.endIndex
+        let snippet = text[start..<end].replacingOccurrences(of: #"\s+"#, with: " ", options: .regularExpression)
+        return (start > text.startIndex ? "…" : "") + snippet.trimmingCharacters(in: .whitespaces) + (end < text.endIndex ? "…" : "")
     }
 
     // MARK: Changes

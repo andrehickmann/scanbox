@@ -4,8 +4,9 @@ public struct ScanOptions: Sendable {
     public var settings = ScanSettings()
     public var detectBlankPages = true
     public var blankThreshold = BlankPageDetector.defaultThreshold
-    public var deskew = true
+    public var processing = ProcessingOptions()
     /// Extra rotation for backs, 0 or 180 depending on how the stack is flipped.
+    /// Ignored for pages whose orientation was detected from their text.
     public var backRotation = 0
     /// How long paper must sit in the ADF before a pass starts.
     public var paperSettleTime: Duration = .seconds(3)
@@ -39,9 +40,12 @@ public final class ScanSession {
 
     private let client: any ScannerClient
     private var task: Task<Void, Never>?
+    /// Keeps the raw documents on disk while scanning (crash recovery).
+    public let recorder: SessionRecorder?
 
-    public init(client: any ScannerClient, mode: Mode, options: ScanOptions) {
+    public init(client: any ScannerClient, mode: Mode, options: ScanOptions, recorder: SessionRecorder? = nil) {
         self.client = client
+        self.recorder = recorder
         self.mode = mode
         var options = options
         options.settings.source = mode == .platen ? .platen : .feeder
@@ -60,6 +64,7 @@ public final class ScanSession {
     /// Discards the pages of `pass` and scans it again.
     public func repeatPass(_ pass: Pass) {
         if pass == .fronts { fronts = [] } else { backs = [] }
+        recorder?.clear(pass)
         run(pass, waitForPaper: mode != .platen)
     }
 
@@ -75,12 +80,41 @@ public final class ScanSession {
         task?.cancel()
         task = nil
         phase = .cancelled
+        recorder?.discard()
     }
 
     /// Final page order. Duplex: F1, B1, F2, B2 … (backs arrive last sheet first);
     /// blank backs are marked and hidden, never fronts.
-    public var result: [Page] {
-        guard mode == .duplex else { return fronts }
+    public var result: [Page] { Self.merge(fronts: fronts, backs: backs, mode: mode) }
+
+    /// Rebuilds the pages of a session left behind by a crash or quit.
+    public static func restore(_ stored: SessionRecorder.Stored, options: ScanOptions) async -> [Page] {
+        var fronts: [Page] = [], backs: [Page] = []
+        for document in stored.fronts {
+            fronts += await PageProcessor.process(document, resolution: options.settings.resolution, options: options.processing)
+                .compactMap { page(from: $0, pass: .fronts, options: options) }
+        }
+        for document in stored.backs {
+            backs += await PageProcessor.process(document, resolution: options.settings.resolution, options: options.processing)
+                .compactMap { page(from: $0, pass: .backs, options: options) }
+        }
+        let mode: Mode = stored.info.mode == "\(Mode.duplex)" ? .duplex : .simplex
+        return merge(fronts: fronts, backs: backs, mode: mode)
+    }
+
+    static func page(from processed: ProcessedPage, pass: Pass, options: ScanOptions) -> Page? {
+        guard var page = Page(processed) else { return nil }
+        guard pass == .backs else { return page }
+        if processed.uprightRotation == nil { page.rotation = options.backRotation }
+        if options.detectBlankPages && processed.inkRatio < options.blankThreshold {
+            page.isBlank = true
+            page.isHidden = true
+        }
+        return page
+    }
+
+    static func merge(fronts: [Page], backs: [Page], mode: Mode) -> [Page] {
+        guard mode == .duplex, !backs.isEmpty else { return fronts }
         let labeledFronts = fronts.enumerated().map { index, page in
             var page = page
             page.label = "V\(index + 1)"
@@ -107,21 +141,11 @@ public final class ScanSession {
             }
             phase = .scanning(pass)
             for try await document in client.documents(options.settings) {
-                let processed = await PageProcessor.process(document, resolution: options.settings.resolution, deskew: options.deskew)
+                recorder?.record(document, pass: pass)
+                let processed = await PageProcessor.process(document, resolution: options.settings.resolution, options: options.processing)
                 try Task.checkCancellation()
-                for item in processed {
-                    guard var page = Page(item) else { continue }
-                    if pass == .backs {
-                        page.rotation = options.backRotation
-                        if options.detectBlankPages && item.inkRatio < options.blankThreshold {
-                            page.isBlank = true
-                            page.isHidden = true
-                        }
-                        backs.append(page)
-                    } else {
-                        fronts.append(page)
-                    }
-                }
+                let pages = processed.compactMap { Self.page(from: $0, pass: pass, options: options) }
+                if pass == .backs { backs += pages } else { fronts += pages }
             }
             finish(pass)
         } catch is CancellationError {

@@ -103,6 +103,21 @@ public enum BlankPageDetector {
     }
 }
 
+/// What to do with each scanned page besides decoding it.
+public struct ProcessingOptions: Sendable {
+    public var deskew = true
+    /// Turn pages upright (90°/180°) when the text clearly reads another way.
+    public var autoRotate = true
+    /// Recognise text for the invisible text layer and the title suggestion.
+    public var recognizeText = true
+
+    public init(deskew: Bool = true, autoRotate: Bool = true, recognizeText: Bool = true) {
+        self.deskew = deskew
+        self.autoRotate = autoRotate
+        self.recognizeText = recognizeText
+    }
+}
+
 /// Result of the per-page analysis, as plain data so it can cross from background work to the UI.
 public struct ProcessedPage: Sendable {
     /// Single-page PDF as scanned.
@@ -111,30 +126,51 @@ public struct ProcessedPage: Sendable {
     public var straightened: Data?
     public var skew: Double
     public var inkRatio: Double
+    /// Clockwise rotation that turns the page upright, nil if unknown or not checked.
+    public var uprightRotation: Int?
+    /// Recognised text of the straightened page, nil if not recognised.
+    public var text: [OCRLine]?
 }
 
 public enum PageProcessor {
-    /// Decodes a scanned document and analyses every page (ink for blank detection, skew).
-    /// Runs off the caller's actor: about 0.1 s per page.
+    /// Below this share of dark pixels a page is treated as empty and not analysed further.
+    static let nearlyBlank = 0.0005
+
+    /// Decodes a scanned document and analyses every page: ink (blank detection), orientation,
+    /// skew and text. Runs off the caller's actor: about 1 s per page with everything on.
     @concurrent
-    public static func process(_ document: ScannedDocument, resolution: Int, deskew: Bool) async -> [ProcessedPage] {
-        PageDecoder.pages(from: document, resolution: resolution).compactMap { analyse($0, deskew: deskew) }
+    public static func process(_ document: ScannedDocument, resolution: Int, options: ProcessingOptions) async -> [ProcessedPage] {
+        PageDecoder.pages(from: document, resolution: resolution).compactMap { analyse($0, options: options) }
     }
 
-    /// Straightens existing pages (editor action for PDFs from the library).
+    /// Analyses pages of an existing PDF (editor actions "Begradigen" and "Aufrichten").
     @concurrent
-    public static func straighten(_ pages: [Data]) async -> [ProcessedPage] {
-        pages.compactMap { PDFDocument(data: $0).map(SinglePagePDF.init(document:)) }.compactMap { analyse($0, deskew: true) }
+    public static func analyse(_ pages: [Data], options: ProcessingOptions) async -> [ProcessedPage] {
+        pages.compactMap { PDFDocument(data: $0).map(SinglePagePDF.init(document:)) }.compactMap { analyse($0, options: options) }
     }
 
-    private static func analyse(_ page: SinglePagePDF, deskew: Bool) -> ProcessedPage? {
+    private static func analyse(_ page: SinglePagePDF, options: ProcessingOptions) -> ProcessedPage? {
         guard let original = page.document.dataRepresentation() else { return nil }
-        let result = deskew ? Deskew.straighten(page) : (page: page, angle: 0)
+        let ink = BlankPageDetector.inkRatio(of: page)
+        guard ink >= nearlyBlank else {
+            return ProcessedPage(original: original, straightened: nil, skew: 0, inkRatio: ink, uprightRotation: nil, text: nil)
+        }
+        var rotation: Int?
+        if options.autoRotate || options.recognizeText, let image = GrayBitmap(page, dpi: 100)?.cgImage {
+            rotation = TextRecognition.uprightRotation(of: image)
+        }
+        let result = options.deskew ? Deskew.straighten(page, textIsVertical: (rotation ?? 0) % 180 != 0) : (page: page, angle: 0)
+        var text: [OCRLine]?
+        if options.recognizeText, let image = GrayBitmap(result.page, dpi: 200)?.cgImage {
+            text = TextRecognition.recognize(image, rotation: rotation ?? 0)
+        }
         return ProcessedPage(
             original: original,
             straightened: result.angle == 0 ? nil : result.page.document.dataRepresentation(),
             skew: result.angle,
-            inkRatio: BlankPageDetector.inkRatio(of: page)
+            inkRatio: ink,
+            uprightRotation: options.autoRotate ? rotation : nil,
+            text: text
         )
     }
 }

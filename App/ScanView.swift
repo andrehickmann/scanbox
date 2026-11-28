@@ -61,7 +61,7 @@ struct ScanView: View {
     private var banner: some View {
         switch session.phase {
         case .waitingForPaper(.fronts):
-            Banner(icon: "tray.and.arrow.down", title: session.mode == .duplex
+            Banner(icon: "tray.and.arrow.down", title: model.isAppendingScan ? "Seiten zum Hinzufügen einlegen" : session.mode == .duplex
                    ? "Stapel mit der Vorderseite nach oben einlegen"
                    : "Blätter mit der bedruckten Seite nach oben einlegen",
                    text: "Sobald der Einzug Papier erkennt, startet der Scan nach drei Sekunden von selbst.") {

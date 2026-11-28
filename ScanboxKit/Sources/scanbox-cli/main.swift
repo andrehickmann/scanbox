@@ -5,7 +5,8 @@ let usage = """
 usage: scanbox-cli [--host HOST] status
        scanbox-cli [--host HOST] caps
        scanbox-cli [--host HOST] scan [--platen] [--duplex] [--color | --bw] [--dpi N] [--pdf]
-                     [--back-rotation 0|180] [--threshold 0.003] [--force] [--backs-only] [--no-deskew] -o OUT.pdf
+                     [--back-rotation 0|180] [--threshold 0.003] [--force] [--backs-only] [--from-raw]
+                     [--no-deskew] [--no-rotate] [--no-ocr] [--compress original|medium|small] -o OUT.pdf
 
 HOST defaults to $SCANBOX_HOST. Every received document is also kept in OUT.raw/.
 --force merges a duplex scan even if both passes have different page counts.
@@ -85,7 +86,8 @@ do {
         guard let outPath = option("-o") else { fail(usage) }
         let fromRaw = flag("--from-raw")
         let backsOnly = flag("--backs-only") || fromRaw
-        let deskew = !flag("--no-deskew")
+        let processing = ProcessingOptions(deskew: !flag("--no-deskew"), autoRotate: !flag("--no-rotate"), recognizeText: !flag("--no-ocr"))
+        let compression = option("--compress").flatMap(Compression.init(rawValue:)) ?? .original
         let duplex = flag("--duplex") || backsOnly
         let force = flag("--force")
         var settings = ScanSettings(source: flag("--platen") ? .platen : .feeder)
@@ -115,7 +117,7 @@ do {
             fronts = try await runPass(client, settings, label: duplex ? "front" : "page", rawFolder: rawFolder)
         }
 
-        var items = fronts.map { PDFExporter.Item(page: $0) }
+        var tagged: [(page: SinglePagePDF, isBack: Bool)] = fronts.map { ($0, false) }
         if duplex {
             let backs: [SinglePagePDF]
             if fromRaw {
@@ -128,28 +130,28 @@ do {
             if backs.count != fronts.count && !force {
                 fail("Page count mismatch: \(fronts.count) fronts, \(backs.count) backs. Raw files kept in \(rawFolder.path). Rerun with --force to merge anyway.")
             }
-            let tagged: [(SinglePagePDF, Bool)] = interleave(fronts: fronts.map { ($0, false) }, backs: backs.map { ($0, true) })
-            items = []
-            for (number, (page, isBack)) in tagged.enumerated() {
-                guard isBack else { items.append(.init(page: page)); continue }
-                let ratio = BlankPageDetector.inkRatio(of: page)
-                let blank = ratio < threshold
-                print(String(format: "  page %d (back): ink %.4f%%%@", number + 1, ratio * 100, blank ? " -> blank, skipped" : ""))
-                if !blank { items.append(.init(page: page, rotation: backRotation)) }
-            }
+            tagged = interleave(fronts: fronts.map { ($0, false) }, backs: backs.map { ($0, true) })
         }
 
-        if deskew {
-            items = items.enumerated().map { number, item in
-                let result = Deskew.straighten(item.page)
-                print(String(format: "  page %d: skew %+.2f°%@", number + 1, result.angle, result.angle == 0 ? " (left as is)" : ""))
-                return PDFExporter.Item(page: result.page, rotation: item.rotation)
-            }
+        let started = Date()
+        var pages: [ExportPage] = []
+        for (number, item) in tagged.enumerated() {
+            guard let data = item.page.document.dataRepresentation(),
+                  let result = await PageProcessor.analyse([data], options: processing).first else { continue }
+            let blank = item.isBack && result.inkRatio < threshold
+            print(String(format: "  page %2d%@: ink %.3f%%, upright %@, skew %+.2f°, %d text lines%@",
+                         number + 1, item.isBack ? " (back)" : "", result.inkRatio * 100,
+                         result.uprightRotation.map { "\($0)°" } ?? "?", result.skew, result.text?.count ?? 0,
+                         blank ? " -> blank, skipped" : ""))
+            if blank { continue }
+            let rotation = result.uprightRotation ?? (item.isBack ? backRotation : 0)
+            pages.append(ExportPage(pdf: result.straightened ?? result.original, rotation: rotation, text: result.text))
         }
-
-        let document = PDFExporter.document(items, title: out.deletingPathExtension().lastPathComponent)
-        try PDFExporter.write(document, to: out)
-        print("Wrote \(document.pageCount) page(s) to \(out.path)")
+        print(String(format: "Analysed in %.1fs", Date().timeIntervalSince(started)))
+        guard let pdf = await PDFBuilder.build(pages, title: out.deletingPathExtension().lastPathComponent,
+                                               compression: compression, recognizeText: processing.recognizeText) else { fail("Could not build PDF") }
+        try PDFExporter.write(pdf, to: out)
+        print("Wrote \(pages.count) page(s), \(pdf.count / 1024) KB to \(out.path)")
 
     default:
         fail(usage)

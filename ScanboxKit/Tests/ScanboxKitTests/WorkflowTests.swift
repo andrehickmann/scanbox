@@ -50,7 +50,8 @@ private func waitUntil(_ session: ScanSession, timeout: Duration = .seconds(60),
 private var fastOptions: ScanOptions {
     var options = ScanOptions()
     options.paperSettleTime = .zero
-    options.deskew = false  // slow in debug builds; covered by straightensSkewedPages
+    // Analysis is slow in debug builds and covered by its own tests.
+    options.processing = ProcessingOptions(deskew: false, autoRotate: false, recognizeText: false)
     return options
 }
 
@@ -106,7 +107,7 @@ private var fastOptions: ScanOptions {
     @Test func straightensSkewedPages() async {
         let skewed = ScannedDocument(data: try! skewedTextPage(-2).document.dataRepresentation()!, contentType: "application/pdf")
         var options = fastOptions
-        options.deskew = true
+        options.processing.deskew = true
         let session = ScanSession(client: MockScanner(passes: [[skewed]]), mode: .simplex, options: options)
         session.start()
         await waitUntil(session) { $0 == .finished }

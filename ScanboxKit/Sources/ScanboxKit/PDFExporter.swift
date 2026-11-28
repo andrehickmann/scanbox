@@ -29,9 +29,14 @@ public enum PDFExporter {
 
     /// Writes to a temporary file next to `url` first, so a failed write never destroys an existing file.
     public static func write(_ document: PDFDocument, to url: URL) throws {
+        guard let data = document.dataRepresentation() else { throw CocoaError(.fileWriteUnknown, userInfo: [NSFilePathErrorKey: url.path]) }
+        try write(data, to: url)
+    }
+
+    public static func write(_ data: Data, to url: URL) throws {
         let folder = url.deletingLastPathComponent()
         let temp = folder.appending(path: ".\(UUID().uuidString).pdf")
-        guard document.write(to: temp) else { throw CocoaError(.fileWriteUnknown, userInfo: [NSFilePathErrorKey: url.path]) }
+        try data.write(to: temp)
         do {
             if FileManager.default.fileExists(atPath: url.path) {
                 _ = try FileManager.default.replaceItemAt(url, withItemAt: temp)

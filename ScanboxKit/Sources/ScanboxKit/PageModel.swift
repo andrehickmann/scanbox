@@ -17,18 +17,22 @@ public struct Page: Identifiable {
     public var isBlank = false
     /// Origin in a duplex scan, e.g. "V2" (front of sheet 2) or "R2" (back of sheet 2).
     public var label = ""
+    /// Text recognised on the straightened page; nil if not recognised (e.g. opened from a file).
+    public let text: [OCRLine]?
 
-    public init(original: SinglePagePDF, straightened: SinglePagePDF? = nil, skew: Double = 0) {
+    public init(original: SinglePagePDF, straightened: SinglePagePDF? = nil, skew: Double = 0, text: [OCRLine]? = nil) {
         self.original = original
         straightenedPage = straightened
         self.skew = straightened == nil ? 0 : skew
         isStraightened = straightened != nil
+        self.text = text
     }
 
     public init?(_ processed: ProcessedPage) {
         guard let original = PDFDocument(data: processed.original).map(SinglePagePDF.init(document:)) else { return nil }
         let straightened = processed.straightened.flatMap(PDFDocument.init(data:)).map(SinglePagePDF.init(document:))
-        self.init(original: original, straightened: straightened, skew: processed.skew)
+        self.init(original: original, straightened: straightened, skew: processed.skew, text: processed.text)
+        rotation = processed.uprightRotation ?? 0
     }
 
     /// What is shown and saved.
@@ -64,6 +68,30 @@ public final class PageModel {
 
     public var exportItems: [PDFExporter.Item] {
         visiblePages.map { PDFExporter.Item(page: $0.content, rotation: $0.rotation) }
+    }
+
+    /// Visible pages as plain data for `PDFBuilder`. The recognised text belongs to the
+    /// straightened page, so it is only passed along while that is what gets saved.
+    public var exportPages: [ExportPage] {
+        visiblePages.compactMap { page in
+            page.content.document.dataRepresentation().map {
+                ExportPage(pdf: $0, rotation: page.rotation, text: page.isStraightened || page.skew == 0 ? page.text : nil)
+            }
+        }
+    }
+
+    /// Title suggestion from the text of the first visible page.
+    public var suggestedTitle: String? {
+        visiblePages.first?.text.flatMap(TextRecognition.suggestTitle(from:))
+    }
+
+    /// Inserts pages in front of `target` (end if nil), e.g. scanned additions or another PDF.
+    public func insert(_ newPages: [Page], before target: Page.ID? = nil) {
+        guard !newPages.isEmpty else { return }
+        edit("Seiten einfügen") { pages in
+            let index = target.flatMap { id in pages.firstIndex { $0.id == id } } ?? pages.endIndex
+            pages.insert(contentsOf: newPages, at: index)
+        }
     }
 
     public func rotate(_ ids: Set<Page.ID>, by degrees: Int) {
@@ -103,17 +131,27 @@ public final class PageModel {
         }
     }
 
-    /// Replaces pages by straightened versions (editor action "Begradigen" on existing PDFs).
-    public func replace(_ id: Page.ID, with page: Page) {
-        edit("Begradigen") { pages in
+    /// Replaces a page by its analysed version (editor actions "Begradigen", "Aufrichten").
+    public func replace(_ id: Page.ID, with page: Page, actionName: String = "Begradigen") {
+        edit(actionName) { pages in
             guard let index = pages.firstIndex(where: { $0.id == id }) else { return }
             var page = page
-            page.rotation = pages[index].rotation
             page.isHidden = pages[index].isHidden
             page.label = pages[index].label
             pages[index] = page
         }
     }
+
+    /// Sets absolute rotations, e.g. from "Aufrichten".
+    public func setRotations(_ rotations: [Page.ID: Int]) {
+        guard !rotations.isEmpty else { return }
+        edit("Aufrichten") { pages in
+            for index in pages.indices { if let rotation = rotations[pages[index].id] { pages[index].rotation = rotation } }
+        }
+    }
+
+    /// For documents that exist only in memory, e.g. restored after a crash.
+    public func markUnsaved() { hasChanges = true }
 
     public func markSaved(as url: URL) {
         sourceURL = url

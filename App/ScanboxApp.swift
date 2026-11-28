@@ -20,10 +20,10 @@ struct ScanboxApp: App {
                 Button("Vom Glas scannen") { model.startScan(.platen) }
             }
             CommandGroup(replacing: .saveItem) {
-                Button("Sichern") { model.save() }
+                Button("Sichern") { Task { await model.save() } }
                     .keyboardShortcut("s")
                     .disabled(model.document == nil)
-                Button("Als neue Datei sichern") { model.save(asNewFile: true) }
+                Button("Als neue Datei sichern") { Task { await model.save(asNewFile: true) } }
                     .keyboardShortcut("s", modifiers: [.command, .shift])
                     .disabled(model.document == nil)
             }
@@ -38,6 +38,7 @@ struct ScanboxApp: App {
 
 struct MainView: View {
     @Environment(AppModel.self) private var model
+    @State private var offerRestore = false
 
     var body: some View {
         @Bindable var model = model
@@ -81,6 +82,16 @@ struct MainView: View {
             } else {
                 Alert(title: Text(alert.title), message: Text(alert.message))
             }
+        }
+        .task { offerRestore = !model.pendingSessions.isEmpty }
+        .confirmationDialog("Nicht gesicherten Scan wiederherstellen?", isPresented: $offerRestore) {
+            Button("Wiederherstellen") { Task { await model.restorePendingSessions() } }
+            Button("Verwerfen", role: .destructive) { model.discardPendingSessions() }
+            Button("Später", role: .cancel) {}
+        } message: {
+            let pages = model.pendingSessions.reduce(0) { $0 + $1.pageCount }
+            let date = model.pendingSessions.last?.info.created.formatted(date: .abbreviated, time: .shortened) ?? ""
+            Text("Ein Scan vom \(date) mit \(pages) Seiten wurde nicht gesichert, vermutlich weil Scanbox beendet wurde. Die Seiten liegen noch vor.")
         }
         .onChange(of: model.library.error != nil) { _, failed in
             if failed {

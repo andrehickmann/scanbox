@@ -10,6 +10,7 @@ struct LibraryView: View {
     @State private var selection: Set<URL> = []
     @State private var renaming: URL?
     @State private var newName = ""
+    @State private var compressing: URL?
 
     var body: some View {
         List(selection: $selection) {
@@ -22,17 +23,24 @@ struct LibraryView: View {
                         row(node)
                     }
                 } else {
-                    Section("Treffer in allen Ordnern") {
-                        ForEach(matches) { node in
-                            FileRow(node: node, folderPath: relativeFolder(of: node.url))
-                                .tag(node.url)
-                                .draggable(node.url)
+                    Section("Treffer in Namen und Text") {
+                        ForEach(matches) { match in
+                            FileRow(node: match.node, folderPath: relativeFolder(of: match.node.url), excerpt: match.excerpt)
+                                .tag(match.node.url)
+                                .draggable(match.node.url)
                         }
                     }
                 }
             }
         }
-        .searchable(text: $search, placement: .sidebar, prompt: "In allen Ordnern suchen")
+        .searchable(text: $search, placement: .sidebar, prompt: "Name oder Text suchen")
+        .task(id: search.isEmpty) {
+            // Reads the text layers once a search starts; results refresh as it goes.
+            if !search.isEmpty { await model.library.indexText() }
+        }
+        .sheet(item: Binding(get: { compressing.map(CompressTarget.init) }, set: { compressing = $0?.url })) { target in
+            CompressSheet(url: target.url)
+        }
         .contextMenu(forSelectionType: URL.self) { urls in
             menu(for: Array(urls))
         } primaryAction: { urls in
@@ -91,8 +99,9 @@ struct LibraryView: View {
         .background(.bar)
     }
 
-    private var matches: [LibraryStore.Node] {
-        model.library.allFiles.filter { $0.name.localizedCaseInsensitiveContains(search) }
+    private var matches: [LibraryStore.Match] {
+        _ = model.library.indexVersion  // re-run when more text has been read
+        return model.library.search(search)
     }
 
     private func relativeFolder(of url: URL) -> String {
@@ -143,6 +152,14 @@ struct LibraryView: View {
         }
         if !files.isEmpty {
             Button(files.count == 1 ? "In Vorschau öffnen" : "In Vorschau öffnen (\(files.count))") { model.openInPreview(files) }
+            if files.count == 1 {
+                Button("Verkleinern …") { compressing = files[0] }
+            }
+            if let document = model.document, !files.contains(where: { $0 == document.sourceURL }) {
+                Button(files.count == 1 ? "An offenes Dokument anhängen" : "\(files.count) Dateien an offenes Dokument anhängen") {
+                    model.append(files)
+                }
+            }
             Divider()
             Button(files.count == 1 ? "An Fintara senden" : "\(files.count) Dokumente an Fintara senden") {
                 Task { await model.sendToFintara(files) }
@@ -175,6 +192,7 @@ private struct FolderRow: View {
 private struct FileRow: View {
     let node: LibraryStore.Node
     var folderPath: String?
+    var excerpt: String?
     @State private var thumbnail: NSImage?
 
     var body: some View {
@@ -198,6 +216,13 @@ private struct FileRow: View {
                     .foregroundStyle(.secondary)
                     .monospacedDigit()
                     .lineLimit(1)
+                if let excerpt {
+                    Text(excerpt)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .italic()
+                        .lineLimit(2)
+                }
             }
             Spacer(minLength: 0)
             if let sent = node.sentToFintara {
@@ -219,5 +244,82 @@ private struct FileRow: View {
         var parts = ["\(node.modified.formatted(date: .numeric, time: .shortened))", "\(node.pageCount) S.", node.size.formatted(.byteCount(style: .file))]
         if let folderPath, !folderPath.isEmpty { parts.insert(folderPath, at: 0) }
         return parts.joined(separator: " · ")
+    }
+}
+
+private struct CompressTarget: Identifiable {
+    let url: URL
+    var id: URL { url }
+}
+
+/// "Verkleinern …": shows the size before and after, then saves as `<name>_klein.pdf` or replaces.
+private struct CompressSheet: View {
+    @Environment(AppModel.self) private var model
+    @Environment(\.dismiss) private var dismiss
+    let url: URL
+    @State private var compression = Compression.medium
+    @State private var result: Data?
+    @State private var originalSize: Int64 = 0
+    @State private var replace = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            Text("„\(url.lastPathComponent)“ verkleinern").font(.title3.weight(.semibold)).lineLimit(2)
+            Picker("Stufe", selection: $compression) {
+                Text("Mittel · 200 dpi").tag(Compression.medium)
+                Text("Klein · 150 dpi, Graustufen").tag(Compression.small)
+            }
+            .pickerStyle(.radioGroup)
+            HStack(spacing: 8) {
+                Text("Vorher \(originalSize.formatted(.byteCount(style: .file)))")
+                Image(systemName: "arrow.right").foregroundStyle(.secondary)
+                if let result {
+                    let saving = originalSize > 0 ? 100 - Int(Double(result.count) * 100 / Double(originalSize)) : 0
+                    Text("Nachher \(Int64(result.count).formatted(.byteCount(style: .file)))").fontWeight(.semibold)
+                    Text(saving > 0 ? "(−\(saving) %)" : "(nicht kleiner)").foregroundStyle(saving > 0 ? .green : .orange)
+                } else {
+                    ProgressView().controlSize(.small)
+                    Text("wird berechnet …").foregroundStyle(.secondary)
+                }
+            }
+            .monospacedDigit()
+            Text(model.preferences.recognizeText
+                 ? "Die Seiten werden neu gerendert. Die Textebene wird dabei neu erkannt."
+                 : "Die Seiten werden neu gerendert. Eine vorhandene Textebene geht dabei verloren.")
+                .font(.callout)
+                .foregroundStyle(.secondary)
+            Toggle("Original ersetzen statt neue Datei „…_klein.pdf“", isOn: $replace)
+            HStack {
+                Spacer()
+                Button("Abbrechen") { dismiss() }.keyboardShortcut(.cancelAction)
+                Button(replace ? "Ersetzen" : "Als neue Datei sichern") { save() }
+                    .keyboardShortcut(.defaultAction)
+                    .buttonStyle(.borderedProminent)
+                    .disabled(result == nil)
+            }
+        }
+        .padding(22)
+        .frame(width: 460)
+        .task(id: compression) {
+            result = nil
+            originalSize = Int64((try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0)
+            guard let data = try? Data(contentsOf: url) else { return }
+            result = await PDFBuilder.compress(data, compression: compression, recognizeText: model.preferences.recognizeText)
+        }
+    }
+
+    private func save() {
+        guard let result else { return }
+        let target = replace ? url : FileNamePattern.uniqueURL(for: url.deletingPathExtension().lastPathComponent + "_klein.pdf",
+                                                                  in: url.deletingLastPathComponent())
+        do {
+            try PDFExporter.write(result, to: target)
+            FintaraMark.clear(target)
+            model.library.reload()
+            model.show("Verkleinert: \(target.lastPathComponent)")
+            dismiss()
+        } catch {
+            model.alert = AppAlert(title: "Verkleinern fehlgeschlagen", message: error.localizedDescription)
+        }
     }
 }
