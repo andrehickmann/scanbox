@@ -6,6 +6,14 @@ It talks to the scanner over eSCL (AirScan), the driverless protocol most networ
 
 Everything runs locally: no account, no cloud, no telemetry.
 
+![Library and page editor](docs/screenshots/editor.png)
+
+| Guided duplex scan | Scan settings |
+| --- | --- |
+| ![Guided duplex scan](docs/screenshots/scan.png) | ![Scan settings](docs/screenshots/settings.png) |
+
+*Screenshots show fictional sample letters.*
+
 ## Features
 
 **Scanning**
