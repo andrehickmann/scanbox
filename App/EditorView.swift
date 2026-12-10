@@ -12,9 +12,7 @@ struct EditorView: View {
     @State private var zoomed: ViewerStart?
     @State private var confirmClose = false
     @State private var working = false
-    @State private var splitAt: ViewerStart?
-    @State private var firstTitle = ""
-    @State private var secondTitle = ""
+    @State private var hovered: Page.ID?
 
     private var selectedPages: [Page] { document.pages.filter { selection.contains($0.id) } }
 
@@ -34,7 +32,6 @@ struct EditorView: View {
         .sheet(item: $zoomed) { start in
             PageViewer(pages: document.pages, startingAt: start.id)
         }
-        .sheet(item: $splitAt) { start in splitSheet(at: start.id) }
         .confirmationDialog("Änderungen verwerfen?", isPresented: $confirmClose) {
             Button("Verwerfen", role: .destructive) { model.closeDocument() }
         } message: {
@@ -44,6 +41,21 @@ struct EditorView: View {
 
     private var header: some View {
         HStack(spacing: 10) {
+            if letterCount > 1 {
+                Label("\(letterCount) Briefe – jeder wird als eigene PDF gesichert", systemImage: "scissors")
+                    .foregroundStyle(.secondary)
+            } else {
+                titleRow
+            }
+            Spacer()
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 10)
+    }
+
+    private var letterCount: Int { document.letters.count }
+
+    @ViewBuilder private var titleRow: some View {
             Text("Titel").foregroundStyle(.secondary)
             TextField("z. B. Finanzamt", text: $document.title)
                 .textFieldStyle(.roundedBorder)
@@ -64,10 +76,6 @@ struct EditorView: View {
                     .lineLimit(1)
                     .truncationMode(.middle)
             }
-            Spacer()
-        }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 10)
     }
 
     private var targetName: String {
@@ -77,6 +85,29 @@ struct EditorView: View {
 
     private var tools: some View {
         HStack(spacing: 6) {
+            selectionTools
+                .disabled(selection.isEmpty || working)
+            Divider().frame(height: 18)
+            Button { Task { await detectLetters() } } label: {
+                Label("Briefe erkennen", systemImage: "scissors")
+            }
+            .disabled(working)
+            .help("Mehrere zusammen gescannte Briefe anhand von Anschriftfeld und Seitenzahl trennen")
+            if working { ProgressView().controlSize(.small) }
+
+            Spacer()
+            Image(systemName: "photo").imageScale(.small).foregroundStyle(.secondary)
+            Slider(value: $thumbnailWidth, in: 80...520).frame(width: 110)
+            Image(systemName: "photo").imageScale(.large).foregroundStyle(.secondary)
+        }
+        .labelStyle(.titleAndIcon)
+        .buttonStyle(.borderless)
+        .padding(.horizontal, 16)
+        .padding(.vertical, 7)
+        .background(.bar)
+    }
+
+    @ViewBuilder private var selectionTools: some View {
             Group {
                 Button { document.rotate(selection, by: -90) } label: { Label("Links", systemImage: "rotate.left") }
                     .keyboardShortcut("r", modifiers: [.command, .shift])
@@ -107,21 +138,7 @@ struct EditorView: View {
             Button { Task { await turnUpright() } } label: {
                 Label("Aufrichten", systemImage: "arrow.up.doc")
             }
-            .disabled(working)
             .help("Seiten anhand des Textes ins Hochformat drehen")
-            if working { ProgressView().controlSize(.small) }
-
-            Spacer()
-            Image(systemName: "photo").imageScale(.small).foregroundStyle(.secondary)
-            Slider(value: $thumbnailWidth, in: 80...520).frame(width: 110)
-            Image(systemName: "photo").imageScale(.large).foregroundStyle(.secondary)
-        }
-        .labelStyle(.titleAndIcon)
-        .buttonStyle(.borderless)
-        .disabled(selection.isEmpty && !working)
-        .padding(.horizontal, 16)
-        .padding(.vertical, 7)
-        .background(.bar)
     }
 
     private var allStraightened: Bool {
@@ -129,40 +146,22 @@ struct EditorView: View {
     }
 
     private var grid: some View {
-        ScrollView {
-            LazyVGrid(columns: [GridItem(.adaptive(minimum: thumbnailWidth, maximum: thumbnailWidth), spacing: 20)], spacing: 20) {
-                ForEach(Array(document.pages.enumerated()), id: \.element.id) { index, page in
-                    VStack(spacing: 6) {
-                        PageThumbnail(page: page, width: thumbnailWidth, isSelected: selection.contains(page.id))
-                        Text("\(index + 1)")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                            .monospacedDigit()
+        let letters = document.letters
+        let numbers = Dictionary(uniqueKeysWithValues: document.pages.enumerated().map { ($1.id, $0 + 1) })
+        return ScrollView {
+            VStack(alignment: .leading, spacing: 0) {
+                ForEach(Array(letters.enumerated()), id: \.element.id) { index, letter in
+                    if index > 0 { boundary(before: letter.id) }
+                    if letters.count > 1 {
+                        letterHeader(letter, number: index + 1)
                     }
-                    .contentShape(Rectangle())
-                    // Simultaneous, so a single click selects at once instead of waiting
-                    // to see whether a double click follows.
-                    .onTapGesture(count: 2) { zoomed = ViewerStart(id: page.id) }
-                    .simultaneousGesture(TapGesture().onEnded { click(page.id) })
-                    .draggable(Self.dragURL(for: page.id)) {
-                        PageThumbnail(page: page, width: 80)
-                    }
-                    .dropDestination(for: URL.self) { items, _ in
-                        drop(items, before: page.id)
-                    }
-                    .contextMenu {
-                        Button("Großansicht") { zoomed = ViewerStart(id: page.id) }
-                        Button(page.isHidden ? "Einblenden" : "Ausblenden") { document.setHidden([page.id], !page.isHidden) }
-                        if index > 0 {
-                            Button("Vor dieser Seite teilen …") {
-                                firstTitle = document.title
-                                secondTitle = ""
-                                splitAt = ViewerStart(id: page.id)
-                            }
+                    LazyVGrid(columns: [GridItem(.adaptive(minimum: thumbnailWidth, maximum: thumbnailWidth), spacing: 20)],
+                              alignment: .leading, spacing: 20) {
+                        ForEach(letter.pages) { page in
+                            cell(page, number: numbers[page.id] ?? 0, startsLetter: page.id == letter.id)
                         }
-                        Divider()
-                        Button("Löschen", role: .destructive) { document.delete([page.id]) }
                     }
+                    .padding(.vertical, 12)
                 }
             }
             .padding(20)
@@ -171,6 +170,91 @@ struct EditorView: View {
         .background {
             Color(nsColor: .controlBackgroundColor)
                 .onTapGesture { selection = [] }
+        }
+    }
+
+    private static let letterColors: [Color] = [.blue, .orange, .teal, .purple, .pink, .brown]
+
+    private func letterHeader(_ letter: PageModel.Letter, number: Int) -> some View {
+        HStack(spacing: 10) {
+            Text("Brief \(number)")
+                .font(.callout.weight(.bold))
+                .foregroundStyle(.white)
+                .padding(.horizontal, 8)
+                .padding(.vertical, 2)
+                .background(Self.letterColors[(number - 1) % Self.letterColors.count], in: RoundedRectangle(cornerRadius: 5))
+            TextField("Titel", text: letterTitle(letter, number: number), prompt: Text("z. B. Stadtwerke"))
+                .textFieldStyle(.roundedBorder)
+                .frame(maxWidth: 320)
+            let visible = letter.visiblePages.count
+            Text(visible == letter.pages.count ? "\(visible) Seiten" : "\(visible) von \(letter.pages.count) Seiten werden gesichert")
+                .foregroundStyle(.secondary)
+                .monospacedDigit()
+        }
+    }
+
+    /// The first letter's title is the document title, so a single letter behaves as before.
+    private func letterTitle(_ letter: PageModel.Letter, number: Int) -> Binding<String> {
+        number == 1 ? $document.title : Binding(get: { letter.title }, set: { document.setLetterTitle($0, of: letter.id) })
+    }
+
+    private func boundary(before id: Page.ID) -> some View {
+        HStack(spacing: 10) {
+            Rectangle().fill(.secondary.opacity(0.5)).frame(height: 1)
+            Image(systemName: "scissors").foregroundStyle(.secondary)
+            Button("Trennung aufheben") { document.setStartsLetter(id, false) }
+                .controlSize(.small)
+                .help("Diesen Brief mit dem davor zusammenführen")
+            Rectangle().fill(.secondary.opacity(0.5)).frame(height: 1)
+        }
+        .padding(.vertical, 10)
+    }
+
+    private func cell(_ page: Page, number: Int, startsLetter: Bool) -> some View {
+        VStack(spacing: 6) {
+            PageThumbnail(page: page, width: thumbnailWidth, isSelected: selection.contains(page.id))
+            Text("\(number)")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .monospacedDigit()
+        }
+        .contentShape(Rectangle())
+        // Simultaneous, so a single click selects at once instead of waiting
+        // to see whether a double click follows.
+        .onTapGesture(count: 2) { zoomed = ViewerStart(id: page.id) }
+        .simultaneousGesture(TapGesture().onEnded { click(page.id) })
+        .onHover { inside in
+            if inside { hovered = page.id } else if hovered == page.id { hovered = nil }
+        }
+        // Scissors in the gap before the page: a new letter starts here.
+        .overlay(alignment: .leading) {
+            if hovered == page.id, !startsLetter {
+                Button { document.setStartsLetter(page.id, true) } label: {
+                    Image(systemName: "scissors")
+                        .foregroundStyle(.white)
+                        .frame(width: 26, height: 26)
+                        .background(Color.accentColor, in: Circle())
+                }
+                .buttonStyle(.plain)
+                .help("Hier trennen: Ab dieser Seite beginnt ein neuer Brief")
+                .padding(.leading, 4)
+                .offset(y: -10)
+            }
+        }
+        .draggable(Self.dragURL(for: page.id)) {
+            PageThumbnail(page: page, width: 80)
+        }
+        .dropDestination(for: URL.self) { items, _ in
+            drop(items, before: page.id)
+        }
+        .contextMenu {
+            Button("Großansicht") { zoomed = ViewerStart(id: page.id) }
+            Button(page.isHidden ? "Einblenden" : "Ausblenden") { document.setHidden([page.id], !page.isHidden) }
+            if number > 1 {
+                Button(startsLetter ? "Trennung aufheben" : "Neuer Brief ab hier") { document.setStartsLetter(page.id, !startsLetter) }
+            }
+            Divider()
+            Button("Löschen", role: .destructive) { document.delete([page.id]) }
         }
     }
 
@@ -220,7 +304,7 @@ struct EditorView: View {
                 .help(document.sourceURL.flatMap(FintaraMark.date).map { "Zuletzt übergeben am \($0.formatted(date: .numeric, time: .shortened))" }
                       ?? "Sichert das Dokument, falls nötig, und legt es in den Posteingang von Fintara")
             }
-            Button("Sichern") { Task { await model.save() } }
+            Button(letterCount > 1 ? "\(letterCount) Briefe sichern" : "Sichern") { Task { await model.save() } }
                 .buttonStyle(.borderedProminent)
                 .disabled((!document.hasChanges && document.sourceURL != nil) || model.saveProgress != nil)
         }
@@ -317,29 +401,19 @@ struct EditorView: View {
                    : "\(rotations.count) Seiten gedreht" + (unclear > 0 ? ", \(unclear) ohne eindeutigen Text" : ""))
     }
 
-    private func splitSheet(at id: Page.ID) -> some View {
-        let index = document.pages.firstIndex { $0.id == id } ?? 0
-        return VStack(alignment: .leading, spacing: 16) {
-            Text("Dokument teilen").font(.title3.weight(.semibold))
-            Text("Seiten 1–\(index) und \(index + 1)–\(document.pages.count) werden als zwei Dateien gesichert. Ausgeblendete Seiten bleiben weg.")
-                .foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
-            Form {
-                TextField("Titel Teil 1", text: $firstTitle)
-                TextField("Titel Teil 2", text: $secondTitle, prompt: Text("z. B. Stadtwerke"))
-            }
-            HStack {
-                Spacer()
-                Button("Abbrechen") { splitAt = nil }.keyboardShortcut(.cancelAction)
-                Button("Teilen und sichern") {
-                    splitAt = nil
-                    Task { await model.split(before: id, firstTitle: firstTitle, secondTitle: secondTitle) }
-                }
-                .keyboardShortcut(.defaultAction)
-                .buttonStyle(.borderedProminent)
-            }
+    /// Pages opened from a file have no recognised text yet; read it first, then detect.
+    private func detectLetters() async {
+        let pending = document.pages.filter { $0.text == nil && !$0.isHidden }
+        if !pending.isEmpty {
+            working = true
+            defer { working = false }
+            let data = pending.compactMap { $0.content.document.dataRepresentation() }
+            let results = await PageProcessor.analyse(data, options: ProcessingOptions(deskew: false, autoRotate: false, recognizeText: true))
+            var texts: [Page.ID: [OCRLine]] = [:]
+            for (page, result) in zip(pending, results) { texts[page.id] = result.text }
+            document.setText(texts)
         }
-        .padding(22)
-        .frame(width: 440)
+        let count = document.detectLetters()
+        model.show(count > 1 ? "\(count) Briefe erkannt – Grenzen bitte prüfen" : "Kein weiterer Brief erkannt")
     }
 }

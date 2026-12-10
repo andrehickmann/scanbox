@@ -31,7 +31,8 @@ Everything runs locally: no account, no cloud, no telemetry.
 
 **Editor**
 - Rotate, hide, delete and reorder pages with undo/redo
-- Split a document before a page, merge PDFs by dropping them onto the page grid
+- Several letters scanned in one stack are detected (address field, page numbers) and saved as one PDF each; boundaries can be set or removed by hand
+- Merge PDFs by dropping them onto the page grid
 - Large page view with zoom and arrow-key navigation
 
 **Library**

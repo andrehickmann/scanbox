@@ -17,8 +17,12 @@ public struct Page: Identifiable {
     public var isBlank = false
     /// Origin in a duplex scan, e.g. "V2" (front of sheet 2) or "R2" (back of sheet 2).
     public var label = ""
+    /// Starts a new letter when a stack of letters was scanned in one go; ignored on the first page.
+    public var startsLetter = false
+    /// Title of the letter this page starts; the first letter uses the document title.
+    public var letterTitle = ""
     /// Text recognised on the straightened page; nil if not recognised (e.g. opened from a file).
-    public let text: [OCRLine]?
+    public internal(set) var text: [OCRLine]?
 
     public init(original: SinglePagePDF, straightened: SinglePagePDF? = nil, skew: Double = 0, text: [OCRLine]? = nil) {
         self.original = original
@@ -72,12 +76,69 @@ public final class PageModel {
 
     /// Visible pages as plain data for `PDFBuilder`. The recognised text belongs to the
     /// straightened page, so it is only passed along while that is what gets saved.
-    public var exportPages: [ExportPage] {
-        visiblePages.compactMap { page in
+    public var exportPages: [ExportPage] { Self.exportPages(of: visiblePages) }
+
+    nonisolated static func exportPages(of pages: [Page]) -> [ExportPage] {
+        pages.compactMap { page in
             page.content.document.dataRepresentation().map {
                 ExportPage(pdf: $0, rotation: page.rotation, text: page.isStraightened || page.skew == 0 ? page.text : nil)
             }
         }
+    }
+
+    /// One letter of a scanned stack: the pages from one letter start up to the next.
+    public struct Letter: Identifiable {
+        public let pages: [Page]
+        public let title: String
+        public var id: Page.ID { pages[0].id }
+        public var visiblePages: [Page] { pages.filter { !$0.isHidden } }
+        public var exportPages: [ExportPage] { PageModel.exportPages(of: visiblePages) }
+    }
+
+    /// The document cut before every page that starts a letter; one letter if nothing is marked.
+    public var letters: [Letter] {
+        var groups: [[Page]] = []
+        for (index, page) in pages.enumerated() {
+            if index == 0 || page.startsLetter { groups.append([page]) } else { groups[groups.count - 1].append(page) }
+        }
+        return groups.enumerated().map { Letter(pages: $1, title: $0 == 0 ? title : $1[0].letterTitle) }
+    }
+
+    public func setStartsLetter(_ id: Page.ID, _ starts: Bool) {
+        edit(starts ? "Trennen" : "Trennung aufheben") { pages in
+            guard let index = pages.firstIndex(where: { $0.id == id }) else { return }
+            pages[index].startsLetter = starts
+            if starts, pages[index].letterTitle.isEmpty, let text = pages[index].text {
+                pages[index].letterTitle = TextRecognition.suggestTitle(from: text) ?? ""
+            }
+        }
+    }
+
+    /// Like the document title, typing a letter title is no undo step.
+    public func setLetterTitle(_ title: String, of id: Page.ID) {
+        guard let index = pages.firstIndex(where: { $0.id == id }) else { return }
+        pages[index].letterTitle = title
+        hasChanges = true
+    }
+
+    /// Marks where letters start (see `LetterDetection`), replacing earlier marks, and titles each
+    /// letter from its first page. Returns the number of letters.
+    @discardableResult
+    public func detectLetters() -> Int {
+        let starts = LetterDetection.starts(in: pages)
+        if starts != Set(pages.dropFirst().filter(\.startsLetter).map(\.id)) {
+            edit("Briefe erkennen") { pages in
+                for index in pages.indices {
+                    pages[index].startsLetter = starts.contains(pages[index].id)
+                    if pages[index].startsLetter, pages[index].letterTitle.isEmpty, let text = pages[index].text {
+                        pages[index].letterTitle = TextRecognition.suggestTitle(from: text) ?? ""
+                    }
+                }
+            }
+        }
+        let count = letters.count
+        if count > 1, title.isEmpty, let suggestion = suggestedTitle { title = suggestion }
+        return count
     }
 
     /// Title suggestion from the text of the first visible page.
@@ -90,7 +151,7 @@ public final class PageModel {
         guard !newPages.isEmpty else { return }
         edit("Seiten einfügen") { pages in
             let index = target.flatMap { id in pages.firstIndex { $0.id == id } } ?? pages.endIndex
-            pages.insert(contentsOf: newPages, at: index)
+            Self.insert(newPages, at: index, into: &pages)
         }
     }
 
@@ -109,7 +170,7 @@ public final class PageModel {
     }
 
     public func delete(_ ids: Set<Page.ID>) {
-        edit("Löschen") { $0.removeAll { ids.contains($0.id) } }
+        edit("Löschen") { Self.remove(ids, from: &$0) }
     }
 
     public func setStraightened(_ ids: Set<Page.ID>, _ straightened: Bool) {
@@ -124,10 +185,9 @@ public final class PageModel {
     public func move(_ ids: Set<Page.ID>, before target: Page.ID?) {
         guard !ids.isEmpty, target.map({ !ids.contains($0) }) ?? true else { return }
         edit("Verschieben") { pages in
-            let moving = pages.filter { ids.contains($0.id) }
-            pages.removeAll { ids.contains($0.id) }
+            let moving = Self.remove(ids, from: &pages)
             let index = target.flatMap { id in pages.firstIndex { $0.id == id } } ?? pages.endIndex
-            pages.insert(contentsOf: moving, at: index)
+            Self.insert(moving, at: index, into: &pages)
         }
     }
 
@@ -138,6 +198,8 @@ public final class PageModel {
             var page = page
             page.isHidden = pages[index].isHidden
             page.label = pages[index].label
+            page.startsLetter = pages[index].startsLetter
+            page.letterTitle = pages[index].letterTitle
             pages[index] = page
         }
     }
@@ -148,6 +210,49 @@ public final class PageModel {
         edit("Aufrichten") { pages in
             for index in pages.indices { if let rotation = rotations[pages[index].id] { pages[index].rotation = rotation } }
         }
+    }
+
+    /// Adds recognised text, e.g. to pages opened from a file. Not an edit: nothing to undo or save.
+    public func setText(_ texts: [Page.ID: [OCRLine]]) {
+        for index in pages.indices {
+            if let text = texts[pages[index].id] { pages[index].text = text }
+        }
+    }
+
+    /// Removes pages. A removed letter start hands its mark and title on to the next remaining
+    /// page, so deleting or moving away a letter's first page does not merge it into the one before.
+    @discardableResult
+    private static func remove(_ ids: Set<Page.ID>, from pages: inout [Page]) -> [Page] {
+        var removed: [Page] = [], kept: [Page] = [], lostStart: Page?
+        for var page in pages {
+            if ids.contains(page.id) {
+                if page.startsLetter { lostStart = page }
+                page.startsLetter = false
+                page.letterTitle = ""
+                removed.append(page)
+            } else {
+                if let start = lostStart, !page.startsLetter {
+                    page.startsLetter = true
+                    page.letterTitle = start.letterTitle
+                }
+                lostStart = nil
+                kept.append(page)
+            }
+        }
+        pages = kept
+        return removed
+    }
+
+    /// Inserts pages; dropped in front of a letter's first page they join that letter at its start.
+    private static func insert(_ newPages: [Page], at index: Int, into pages: inout [Page]) {
+        var newPages = newPages
+        if pages.indices.contains(index), pages[index].startsLetter, !newPages.isEmpty {
+            newPages[0].startsLetter = true
+            newPages[0].letterTitle = pages[index].letterTitle
+            pages[index].startsLetter = false
+            pages[index].letterTitle = ""
+        }
+        pages.insert(contentsOf: newPages, at: index)
     }
 
     /// For documents that exist only in memory, e.g. restored after a crash.

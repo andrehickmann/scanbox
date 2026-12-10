@@ -201,10 +201,18 @@ final class AppModel {
             discardRecorders()
             document = PageModel(pages: session.result)
             documentFolder = selectedFolder ?? folder
+            announceLetters()
         }
         if let recorder = session.recorder { documentRecorders.append(recorder) }
         isAppendingScan = false
         self.session = nil
+    }
+
+    /// Marks where letters start in a stack scanned in one go and says how many there are.
+    func announceLetters() {
+        guard let document else { return }
+        let count = document.detectLetters()
+        if count > 1 { show("\(count) Briefe erkannt – Grenzen bitte prüfen") }
     }
 
     private func discardRecorders() {
@@ -225,6 +233,7 @@ final class AppModel {
         documentFolder = selectedFolder ?? folder
         documentRecorders = sessions.map(\.recorder)
         show("\(pages.count) Seiten wiederhergestellt – bitte prüfen und sichern")
+        announceLetters()
     }
 
     func discardPendingSessions() {
@@ -307,6 +316,7 @@ final class AppModel {
     func save(asNewFile: Bool = false) async -> URL? {
         guard let document, saveProgress == nil else { return nil }
         guard let folder else { chooseFolder(); return nil }
+        if document.letters.count > 1 { return await saveLetters(keepingSource: asNewFile)?.first }
         guard !document.visiblePages.isEmpty else {
             alert = AppAlert(title: "Nichts zu sichern", message: "Alle Seiten sind ausgeblendet oder gelöscht.")
             return nil
@@ -350,23 +360,37 @@ final class AppModel {
         }
     }
 
-    /// Splits the open document in front of `pageID` and saves both parts as files.
-    func split(before pageID: Page.ID, firstTitle: String, secondTitle: String) async {
-        guard let document, let folder, let index = document.pages.firstIndex(where: { $0.id == pageID }), index > 0 else { return }
+    /// Saves each letter of the open document as a file of its own and closes the document.
+    /// An opened file is overwritten by the first letter, the others go next to it as new files;
+    /// with `keepingSource` all letters become new files. Returns the written files.
+    func saveLetters(keepingSource: Bool = false) async -> [URL]? {
+        guard let document, let folder else { return nil }
+        let letters = document.letters.filter { !$0.visiblePages.isEmpty }
+        guard !letters.isEmpty else {
+            alert = AppAlert(title: "Nichts zu sichern", message: "Alle Seiten sind ausgeblendet oder gelöscht.")
+            return nil
+        }
         let target = document.sourceURL?.deletingLastPathComponent() ?? documentFolder ?? folder
-        let first = PageModel(pages: Array(document.pages[..<index]), title: firstTitle)
-        let second = PageModel(pages: Array(document.pages[index...]), title: secondTitle)
-        let firstURL = document.sourceURL.flatMap { firstTitle == document.title ? $0 : nil }
-            ?? FileNamePattern.uniqueURL(for: FileNamePattern.fileName(pattern: preferences.fileNamePattern, title: firstTitle), in: target)
-        guard await write(first.exportPages, title: firstTitle, to: firstURL) else { return }
-        let secondURL = FileNamePattern.uniqueURL(for: FileNamePattern.fileName(pattern: preferences.fileNamePattern, title: secondTitle), in: target)
-        guard await write(second.exportPages, title: secondTitle, to: secondURL) else { return }
-        // The old file only goes once both parts are safely written.
-        if let source = document.sourceURL, source != firstURL { try? FileManager.default.trashItem(at: source, resultingItemURL: nil) }
+        let source = keepingSource ? nil : document.sourceURL
+        func newURL(_ title: String) -> URL {
+            FileNamePattern.uniqueURL(for: FileNamePattern.fileName(pattern: preferences.fileNamePattern, title: title), in: target)
+        }
+        // New files first: the opened file is only overwritten once every other letter is safely written.
+        var urls: [URL] = []
+        for letter in letters.dropFirst() {
+            let url = newURL(letter.title)
+            guard await write(letter.exportPages, title: letter.title, to: url) else { return nil }
+            urls.append(url)
+        }
+        let first = source ?? newURL(letters[0].title)
+        guard await write(letters[0].exportPages, title: letters[0].title, to: first) else { return nil }
+        urls.insert(first, at: 0)
         discardRecorders()
         self.document = nil
-        library.reload()
-        show("Geteilt in \(firstURL.lastPathComponent) und \(secondURL.lastPathComponent)")
+        if preferences.revealAfterSave { NSWorkspace.shared.activateFileViewerSelecting(urls) }
+        if preferences.fintaraAutoSend, preferences.fintaraConfigured { Task { await sendToFintara(urls) } }
+        show("\(urls.count) Briefe gesichert")
+        return urls
     }
 
     /// Pages of PDF files for inserting into the open document.
@@ -389,6 +413,10 @@ final class AppModel {
     /// Saves the open document if needed, then sends it.
     func sendDocumentToFintara() async {
         guard let document else { return }
+        if document.letters.count > 1 {
+            if let urls = await saveLetters(), !preferences.fintaraAutoSend { await sendToFintara(urls) }
+            return
+        }
         if document.hasChanges || document.sourceURL == nil {
             // With auto-send on, saving already hands the file over.
             guard await save() != nil, !preferences.fintaraAutoSend else { return }
