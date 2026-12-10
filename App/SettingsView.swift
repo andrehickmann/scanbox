@@ -56,7 +56,7 @@ private struct ScannerSettings: View {
                 Text("Ohne manuelle Adresse verwendet Scanbox den ersten gefundenen Scanner.")
             }
             Section {
-                TextField("Adresse", text: $preferences.manualHost, prompt: Text("z. B. 192.168.178.194"))
+                TextField("Adresse", text: $preferences.manualHost, prompt: Text("z. B. 192.168.1.20 oder drucker.local"))
                 HStack {
                     Button("Verbindung testen") { Task { await test() } }
                         .disabled(testing || model.host == nil)
