@@ -44,6 +44,16 @@ public struct Page: Identifiable {
     public var canToggleStraightening: Bool { straightenedPage != nil }
 }
 
+/// Where the language model stands with a letter's title.
+public enum LetterNaming: Equatable, Sendable {
+    case reading
+    case done(LetterName)
+    /// Unavailable, refused or failed; the rule-based title stays.
+    case failed
+
+    public var name: LetterName? { if case .done(let name) = self { name } else { nil } }
+}
+
 /// Ordered pages of one document with undoable edits.
 @MainActor @Observable
 public final class PageModel {
@@ -52,6 +62,9 @@ public final class PageModel {
     /// File this document was opened from, nil for a new scan.
     public var sourceURL: URL?
     public private(set) var hasChanges = false
+    /// Title suggestions of the language model, keyed by each letter's first page. Not an edit:
+    /// nothing to undo, and a letter whose first page changes simply gets read again.
+    public private(set) var namings: [Page.ID: LetterNaming] = [:]
     @ObservationIgnored public var undoManager: UndoManager?
 
     public init(pages: [Page] = [], title: String = "", sourceURL: URL? = nil) {
@@ -90,7 +103,10 @@ public final class PageModel {
     public struct Letter: Identifiable {
         public let pages: [Page]
         public let title: String
+        public let naming: LetterNaming?
         public var id: Page.ID { pages[0].id }
+        /// The date the letter was written, once the model has read it.
+        public var date: Date? { naming?.name?.date }
         public var visiblePages: [Page] { pages.filter { !$0.isHidden } }
         public var exportPages: [ExportPage] { PageModel.exportPages(of: visiblePages) }
     }
@@ -101,8 +117,10 @@ public final class PageModel {
         for (index, page) in pages.enumerated() {
             if index == 0 || page.startsLetter { groups.append([page]) } else { groups[groups.count - 1].append(page) }
         }
-        return groups.enumerated().map { Letter(pages: $1, title: $0 == 0 ? title : $1[0].letterTitle) }
+        return groups.enumerated().map { Letter(pages: $1, title: $0 == 0 ? title : $1[0].letterTitle, naming: namings[$1[0].id]) }
     }
+
+    public func setNaming(_ naming: LetterNaming, for id: Page.ID) { namings[id] = naming }
 
     public func setStartsLetter(_ id: Page.ID, _ starts: Bool) {
         edit(starts ? "Trennen" : "Trennung aufheben") { pages in
@@ -155,6 +173,16 @@ public final class PageModel {
         }
     }
 
+    /// Inserts pages right behind `target`, e.g. at the end of a letter: unlike inserting in front
+    /// of the next letter's first page, they stay in `target`'s letter.
+    public func insert(_ newPages: [Page], after target: Page.ID) {
+        guard !newPages.isEmpty else { return }
+        edit("Seiten einfügen") { pages in
+            let index = pages.firstIndex { $0.id == target }.map { $0 + 1 } ?? pages.endIndex
+            pages.insert(contentsOf: newPages, at: index)
+        }
+    }
+
     public func rotate(_ ids: Set<Page.ID>, by degrees: Int) {
         edit("Drehen") { pages in
             for index in pages.indices where ids.contains(pages[index].id) {
@@ -188,6 +216,16 @@ public final class PageModel {
             let moving = Self.remove(ids, from: &pages)
             let index = target.flatMap { id in pages.firstIndex { $0.id == id } } ?? pages.endIndex
             Self.insert(moving, at: index, into: &pages)
+        }
+    }
+
+    /// Moves the pages (keeping their order) right behind `target`, into `target`'s letter.
+    public func move(_ ids: Set<Page.ID>, after target: Page.ID) {
+        guard !ids.isEmpty, !ids.contains(target) else { return }
+        edit("Verschieben") { pages in
+            let moving = Self.remove(ids, from: &pages)
+            let index = pages.firstIndex { $0.id == target }.map { $0 + 1 } ?? pages.endIndex
+            pages.insert(contentsOf: moving, at: index)
         }
     }
 

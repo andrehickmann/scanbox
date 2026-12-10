@@ -147,7 +147,18 @@ private struct SaveSettings: View {
                 TextField("Dateiname", text: $preferences.fileNamePattern)
                 LabeledContent("Beispiel", value: FileNamePattern.fileName(pattern: preferences.fileNamePattern, title: "Finanzamt"))
             } footer: {
-                Text("Platzhalter: {datum}, {uhrzeit}, {titel}")
+                Text("Platzhalter: {briefdatum} (Datum im Brief, sonst Scandatum), {datum}, {uhrzeit}, {titel}")
+            }
+            Section {
+                Toggle(isOn: $preferences.suggestTitles) {
+                    HStack {
+                        Text("Titel mit Apple Intelligence vorschlagen")
+                        Text(Self.statusText).font(.caption).foregroundStyle(.secondary)
+                    }
+                }
+                .disabled(LetterNamer.status == .unsupported)
+            } footer: {
+                Text("Liest Absender, Thema und Datum jedes Briefs auf diesem Mac, nichts verlässt das Gerät. Ein Vorschlag wird erst per Klick übernommen; das Briefdatum nutzt {briefdatum}.")
             }
             Section {
                 Picker("Komprimierung", selection: $preferences.compression) {
@@ -160,6 +171,17 @@ private struct SaveSettings: View {
             }
         }
         .formStyle(.grouped)
+    }
+}
+
+extension SaveSettings {
+    static var statusText: String {
+        switch LetterNamer.status {
+        case .ready: "● bereit"
+        case .preparing: "Modell wird geladen …"
+        case .appleIntelligenceOff: "Apple Intelligence ist aus"
+        case .unsupported: "auf diesem Mac nicht verfügbar"
+        }
     }
 }
 

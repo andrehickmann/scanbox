@@ -118,3 +118,25 @@ private func renderedPage(_ lines: [(String, Double, Double)]) throws -> SingleP
         #expect(model.letters.map(\.title) == ["Jahresabrechnung Strom", "Bescheid über Einkommensteuer", "Beitragsanpassung"])
     }
 }
+
+@MainActor @Suite struct LetterMoveTests {
+    /// Regression: a page dragged from letter 2 onto letter 1's free space must land at the end
+    /// of letter 1, not at the end of the document.
+    @Test func movingAfterAPageKeepsItInThatLetter() throws {
+        let pages = try (0..<5).map { _ in Page(original: try syntheticPage()) }
+        let model = PageModel(pages: pages)
+        model.setStartsLetter(pages[2].id, true)
+        model.setStartsLetter(pages[4].id, true)
+
+        model.move([pages[3].id], after: pages[1].id)
+        #expect(model.letters.map { $0.pages.map(\.id) } == [[pages[0].id, pages[1].id, pages[3].id], [pages[2].id], [pages[4].id]])
+
+        // Letter 2 was only that page: it merges into letter 1 and no page goes missing.
+        model.move([pages[2].id], after: pages[0].id)
+        #expect(model.pages.count == 5)
+        #expect(model.letters.map { $0.pages.map(\.id) } == [[pages[0].id, pages[2].id, pages[1].id, pages[3].id], [pages[4].id]])
+
+        model.insert([try Page(original: syntheticPage())], after: pages[3].id)
+        #expect(model.letters.map(\.pages.count) == [5, 1])
+    }
+}

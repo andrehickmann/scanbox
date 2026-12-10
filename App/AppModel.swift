@@ -23,6 +23,7 @@ final class Preferences {
     var revealAfterSave: Bool { didSet { defaults.set(revealAfterSave, forKey: "revealAfterSave") } }
     var fintaraServer: String { didSet { defaults.set(fintaraServer, forKey: "fintaraServer") } }
     var fintaraAutoSend: Bool { didSet { defaults.set(fintaraAutoSend, forKey: "fintaraAutoSend") } }
+    var suggestTitles: Bool { didSet { defaults.set(suggestTitles, forKey: "suggestTitles") } }
     /// Device token, kept in the keychain rather than in UserDefaults. Read on first use:
     /// after a rebuild macOS asks before handing it out, and that must not block the app start.
     var fintaraToken: String {
@@ -44,6 +45,7 @@ final class Preferences {
             "backRotation": 0, "detectBlankPages": true, "blankThreshold": BlankPageDetector.defaultThreshold,
             "deskew": true, "fileNamePattern": FileNamePattern.standard, "revealAfterSave": false,
             "autoRotate": true, "recognizeText": true, "compression": Compression.original.rawValue,
+            "suggestTitles": true,
         ])
         manualHost = defaults.string(forKey: "manualHost") ?? ""
         colorMode = ColorMode(rawValue: defaults.string(forKey: "colorMode") ?? "") ?? .grayscale
@@ -60,6 +62,7 @@ final class Preferences {
         revealAfterSave = defaults.bool(forKey: "revealAfterSave")
         fintaraServer = defaults.string(forKey: "fintaraServer") ?? ""
         fintaraAutoSend = defaults.bool(forKey: "fintaraAutoSend")
+        suggestTitles = defaults.bool(forKey: "suggestTitles")
     }
 
     var fintara: FintaraClient? { FintaraClient(server: fintaraServer, token: fintaraToken) }
@@ -112,7 +115,15 @@ final class AppModel {
     private(set) var scannerName: String?
 
     var session: ScanSession?
-    var document: PageModel?
+    var document: PageModel? {
+        didSet {
+            guard document !== oldValue else { return }
+            namingTask?.cancel()
+            namingTask = nil
+        }
+    }
+    /// Reads the open document's letters one after another, see `nameLetters()`.
+    @ObservationIgnored private var namingTask: Task<Void, Never>?
     var alert: AppAlert?
     /// Short confirmation shown at the bottom of the window.
     var notice: String?
@@ -213,6 +224,22 @@ final class AppModel {
         guard let document else { return }
         let count = document.detectLetters()
         if count > 1 { show("\(count) Briefe erkannt – Grenzen bitte prüfen") }
+    }
+
+    /// Has the on-device model suggest a title and date for every letter not read yet. One letter at
+    /// a time and in the background: it takes seconds to a minute per letter.
+    func nameLetters() {
+        guard namingTask == nil, preferences.suggestTitles, LetterNamer.status == .ready else { return }
+        namingTask = Task { [weak self] in
+            while !Task.isCancelled, let document = self?.document,
+                  let letter = document.letters.first(where: { $0.naming == nil && $0.visiblePages.contains { $0.text != nil } }) {
+                document.setNaming(.reading, for: letter.id)
+                let name = await LetterNamer.name(letter.visiblePages.compactMap(\.text), recipient: NSFullUserName())
+                document.setNaming(name.map(LetterNaming.done) ?? .failed, for: letter.id)
+            }
+            // A cancelled run was already replaced or dropped along with its document.
+            if !Task.isCancelled { self?.namingTask = nil }
+        }
     }
 
     private func discardRecorders() {
@@ -325,7 +352,8 @@ final class AppModel {
         if let source = document.sourceURL, !asNewFile {
             url = source
         } else {
-            let name = FileNamePattern.fileName(pattern: preferences.fileNamePattern, title: document.title)
+            let name = FileNamePattern.fileName(pattern: preferences.fileNamePattern, title: document.title,
+                                                letterDate: document.letters.first?.date)
             let target = (asNewFile ? document.sourceURL?.deletingLastPathComponent() : nil) ?? documentFolder ?? folder
             url = FileNamePattern.uniqueURL(for: name, in: target)
         }
@@ -372,17 +400,18 @@ final class AppModel {
         }
         let target = document.sourceURL?.deletingLastPathComponent() ?? documentFolder ?? folder
         let source = keepingSource ? nil : document.sourceURL
-        func newURL(_ title: String) -> URL {
-            FileNamePattern.uniqueURL(for: FileNamePattern.fileName(pattern: preferences.fileNamePattern, title: title), in: target)
+        func newURL(_ letter: PageModel.Letter) -> URL {
+            let name = FileNamePattern.fileName(pattern: preferences.fileNamePattern, title: letter.title, letterDate: letter.date)
+            return FileNamePattern.uniqueURL(for: name, in: target)
         }
         // New files first: the opened file is only overwritten once every other letter is safely written.
         var urls: [URL] = []
         for letter in letters.dropFirst() {
-            let url = newURL(letter.title)
+            let url = newURL(letter)
             guard await write(letter.exportPages, title: letter.title, to: url) else { return nil }
             urls.append(url)
         }
-        let first = source ?? newURL(letters[0].title)
+        let first = source ?? newURL(letters[0])
         guard await write(letters[0].exportPages, title: letters[0].title, to: first) else { return nil }
         urls.insert(first, at: 0)
         discardRecorders()

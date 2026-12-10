@@ -39,7 +39,8 @@ Everything runs locally: no account, no cloud, no telemetry.
 - Mirrors a folder of your choice, including subfolders; create, rename and move folders and files
 - Search by file name and document text
 - Shrink existing PDFs (re-rendered at 200 dpi or 150 dpi grayscale, before/after size shown)
-- File names from a pattern such as `{datum}_{uhrzeit}_{titel}` → `2026-11-27_1405_Tax office.pdf`
+- Title and letter date suggested by Apple's on-device model (macOS 26 with Apple Intelligence), applied with one click
+- File names from a pattern such as `{briefdatum}_{titel}` → `2026-11-26_Tax office.pdf`; `{briefdatum}` is the date written in the letter, falling back to the scan date
 
 **Optional: Fintara hand-off** — sends saved PDFs to a self-hosted Fintara instance (a private document and finance app) using a device token (stored in the keychain).
 

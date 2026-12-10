@@ -188,16 +188,23 @@ private var fastOptions: ScanOptions {
     private let date = Calendar(identifier: .gregorian).date(from: DateComponents(year: 2026, month: 11, day: 27, hour: 14, minute: 5))!
 
     @Test func standardPattern() {
-        #expect(FileNamePattern.fileName(title: "Finanzamt", date: date) == "2026-11-27_1405_Finanzamt.pdf")
+        #expect(FileNamePattern.fileName(title: "Finanzamt", date: date) == "2026-11-27_Finanzamt.pdf")
+    }
+
+    @Test func letterDateWinsOverScanDate() {
+        let written = Calendar(identifier: .gregorian).date(from: DateComponents(year: 2026, month: 10, day: 3))!
+        #expect(FileNamePattern.fileName(title: "Finanzamt", date: date, letterDate: written) == "2026-10-03_Finanzamt.pdf")
+        #expect(FileNamePattern.fileName(pattern: "{datum}_{uhrzeit}_{titel}", title: "Finanzamt", date: date, letterDate: written)
+                == "2026-11-27_1405_Finanzamt.pdf")
     }
 
     @Test func emptyTitleDropsSeparator() {
-        #expect(FileNamePattern.fileName(title: "  ", date: date) == "2026-11-27_1405.pdf")
+        #expect(FileNamePattern.fileName(title: "  ", date: date) == "2026-11-27.pdf")
         #expect(FileNamePattern.fileName(pattern: "{titel}", title: "", date: date) == "2026-11-27_1405.pdf")
     }
 
     @Test func titleIsSanitized() {
-        #expect(FileNamePattern.fileName(title: "AOK: Bescheid 1/2026", date: date) == "2026-11-27_1405_AOK- Bescheid 1-2026.pdf")
+        #expect(FileNamePattern.fileName(title: "AOK: Bescheid 1/2026", date: date) == "2026-11-27_AOK- Bescheid 1-2026.pdf")
     }
 
     @Test func uniqueURLAppendsCounter() throws {
