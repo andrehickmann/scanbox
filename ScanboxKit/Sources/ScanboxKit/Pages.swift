@@ -1,4 +1,4 @@
-import AppKit
+import ImageIO
 import PDFKit
 
 /// Merges two ADF passes of a stack that was flipped like a book page:
@@ -43,12 +43,19 @@ public enum PageDecoder {
                 return SinglePagePDF(document: single)
             }
         }
-        guard let image = NSImage(data: document.data),
-              let pixels = image.representations.first.map({ CGSize(width: $0.pixelsWide, height: $0.pixelsHigh) })
+        // Drawn into a PDF context rather than via PDFPage(image:), which takes NSImage or UIImage.
+        guard let source = CGImageSourceCreateWithData(document.data as CFData, nil),
+              let image = CGImageSourceCreateImageAtIndex(source, 0, nil)
         else { return [] }
         let scale = 72 / CGFloat(resolution)
-        let box = CGRect(x: 0, y: 0, width: pixels.width * scale, height: pixels.height * scale)
-        return PDFPage(image: image, options: [.mediaBox: box]).map { [SinglePagePDF(page: $0)] } ?? []
+        var box = CGRect(x: 0, y: 0, width: CGFloat(image.width) * scale, height: CGFloat(image.height) * scale)
+        let data = NSMutableData()
+        guard let consumer = CGDataConsumer(data: data), let context = CGContext(consumer: consumer, mediaBox: &box, nil) else { return [] }
+        context.beginPDFPage(nil)
+        context.draw(image, in: box)
+        context.endPDFPage()
+        context.closePDF()
+        return PDFDocument(data: data as Data).map { [SinglePagePDF(document: $0)] } ?? []
     }
 }
 

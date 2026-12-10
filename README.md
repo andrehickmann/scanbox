@@ -61,6 +61,16 @@ ditto .build/xcode/Build/Products/Release/Scanbox.app /Applications/Scanbox.app
 
 The app is signed to run locally (ad-hoc). After each rebuild macOS asks once more before Scanbox may read its keychain item.
 
+### iPhone app
+
+`ScanboxPhone` (iOS 18 or later) scans with the camera or drives the same printer over Wi-Fi, then detects letters, suggests titles and saves one PDF per letter to "On My iPhone › Scanbox" or a folder chosen in the Files app.
+
+```bash
+xcodebuild -project Scanbox.xcodeproj -scheme ScanboxPhone -destination 'generic/platform=iOS' DEVELOPMENT_TEAM=<team id> -allowProvisioningUpdates build
+```
+
+The simulator has no camera; in Debug builds a PDF placed at `tmp/demo.pdf` in the app container is opened like camera pages.
+
 ## Command-line tool
 
 `ScanboxKit` also builds `scanbox-cli`, useful for testing a scanner without the app:
@@ -79,7 +89,8 @@ swift run scanbox-cli --host 192.168.1.20 scan --duplex -o letter.pdf
 | --- | --- |
 | `ScanboxKit/` | Swift package: eSCL client, duplex merge, blank-page detection, deskew, orientation, text recognition, PDF building, library store, session recovery |
 | `ScanboxKit/Sources/scanbox-cli/` | Command-line tool |
-| `App/` | SwiftUI app (sandboxed) |
+| `App/` | SwiftUI app for macOS (sandboxed) |
+| `iPhone/` | SwiftUI app for iPhone |
 | `Support/` | Info.plist, entitlements, icon generator |
 
 ## Tests

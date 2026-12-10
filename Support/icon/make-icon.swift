@@ -1,10 +1,13 @@
-// Renders the app icon (1024 × 1024 PNG). Usage: swift make-icon.swift out.png
+// Renders the app icon (1024 × 1024 PNG). Usage: swift make-icon.swift out.png [--ios]
 import AppKit
 import CoreGraphics
 
 let size = 1024.0
+// iOS rounds the corners itself and wants an opaque, full-bleed square.
+let ios = CommandLine.arguments.contains("--ios")
 let context = CGContext(data: nil, width: Int(size), height: Int(size), bitsPerComponent: 8, bytesPerRow: 0,
-                        space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+                        space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                        bitmapInfo: (ios ? CGImageAlphaInfo.noneSkipLast : .premultipliedLast).rawValue)!
 let space = CGColorSpace(name: CGColorSpace.sRGB)!
 func color(_ hex: UInt32, _ alpha: Double = 1) -> CGColor {
     CGColor(srgbRed: Double((hex >> 16) & 0xff) / 255, green: Double((hex >> 8) & 0xff) / 255, blue: Double(hex & 0xff) / 255, alpha: alpha)
@@ -15,7 +18,13 @@ func gradient(_ colors: [CGColor], _ locations: [CGFloat]) -> CGGradient {
 
 // Squircle-like tile following Apple's macOS icon grid (824 pt shape on a 1024 canvas).
 let tile = CGRect(x: 100, y: 100, width: 824, height: 824)
-let tilePath = CGPath(roundedRect: tile, cornerWidth: 185, cornerHeight: 185, transform: nil)
+let tilePath = ios ? CGPath(rect: tile, transform: nil) : CGPath(roundedRect: tile, cornerWidth: 185, cornerHeight: 185, transform: nil)
+if ios {
+    // Scales the tile up to fill the canvas.
+    context.translateBy(x: size / 2, y: size / 2)
+    context.scaleBy(x: size / tile.width, y: size / tile.width)
+    context.translateBy(x: -size / 2, y: -size / 2)
+}
 
 context.saveGState()
 context.setShadow(offset: CGSize(width: 0, height: -12), blur: 28, color: color(0x000000, 0.35))

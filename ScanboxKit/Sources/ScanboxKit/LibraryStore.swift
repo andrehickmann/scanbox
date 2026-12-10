@@ -1,3 +1,5 @@
+// Watches a folder tree with FSEvents, which iOS lacks; the iPhone app lists its folder directly.
+#if os(macOS)
 import CoreGraphics
 import CoreServices
 import PDFKit
@@ -230,3 +232,4 @@ public final class LibraryStore {
         return candidate
     }
 }
+#endif

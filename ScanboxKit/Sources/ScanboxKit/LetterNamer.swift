@@ -37,7 +37,7 @@ public enum LetterNamer {
 
     public static var status: Status {
         #if canImport(FoundationModels)
-        if #available(macOS 26, *) {
+        if #available(macOS 26, iOS 26, *) {
             switch SystemLanguageModel.default.availability {
             case .available: return .ready
             case .unavailable(.modelNotReady): return .preparing
@@ -54,7 +54,7 @@ public enum LetterNamer {
     /// the addressee for the sender.
     public static func name(_ pages: [[OCRLine]], recipient: String) async -> LetterName? {
         #if canImport(FoundationModels)
-        if #available(macOS 26, *), status == .ready {
+        if #available(macOS 26, iOS 26, *), status == .ready {
             let excerpt = text(of: pages)
             guard !excerpt.isEmpty else { return nil }
             let recipientHint = recipient.isEmpty ? "" : ", den \(recipient) erhalten hat. Er ist der Empfänger, nie der Absender"
@@ -104,7 +104,7 @@ public enum LetterNamer {
 }
 
 #if canImport(FoundationModels)
-@available(macOS 26, *)
+@available(macOS 26, iOS 26, *)
 @Generable
 struct LetterInfo {
     @Guide(description: "Absender des Briefs: Firma, Behörde oder Person, kurz und ohne Rechtsform wie GmbH oder AG")

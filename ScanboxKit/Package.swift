@@ -3,7 +3,7 @@ import PackageDescription
 
 let package = Package(
     name: "ScanboxKit",
-    platforms: [.macOS(.v15)],
+    platforms: [.macOS(.v15), .iOS(.v18)],
     products: [.library(name: "ScanboxKit", targets: ["ScanboxKit"])],
     targets: [
         .target(name: "ScanboxKit"),
